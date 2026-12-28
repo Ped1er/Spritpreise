@@ -1,0 +1,66 @@
+# Spritpreise
+
+Android-App für aktuelle Spritpreise in Deutschland, ohne Konto, Werbung und Tracking.
+
+<img src="docs/karte.png" width="240" alt="Karte und Liste der Tankstellen">
+<img src="docs/tankstelle.png" width="240" alt="Detailansicht einer Tankstelle">
+
+Die Bilder zeigen den Demo-Modus mit erfundenen Preisen.
+
+## Funktionen
+
+- **Preise im Umkreis:** Super E5, Super E10 und Diesel als Liste und auf der Karte, für gespeicherte Orte oder den eigenen Standort
+- **Sortierung:** nach Preis, Entfernung oder Preis inklusive Anfahrt
+- **Favoriten:** mit Widget für den Startbildschirm, eigenen Namen, Notizen und Öffnungszeiten
+- **Preisverlauf:** Diagramm und Preis nach Tageszeit
+- **Preisalarm:** Meldung, wenn ein Favorit den Wunschpreis erreicht
+- **Sicherung:** Daten als Datei speichern und wieder einlesen, ohne API-Key
+
+Preisverlauf und Alarme im Hintergrund brauchen einen eigenen API-Key und eine eingeschaltete Hintergrundabfrage.
+
+## API-Key
+
+Die Preise liefert Tankerkönig. Einen kostenlosen Key gibt es unter [onboarding.tankerkoenig.de](https://onboarding.tankerkoenig.de). Er wird in der App eingetragen. Zum Ausprobieren gibt es einen Demo-Modus mit erfundenen Preisen.
+
+## Technik
+
+Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance. Benötigt Android 15 oder neuer und keine Google-Play-Dienste. Zielgerät ist ein Pixel 9 mit GrapheneOS.
+
+Beim Bauen entstehen zwei APKs: `arm64-v8a` für Smartphones und `x86_64` für den Emulator.
+
+## Installation
+
+1. APK unter [Releases](https://github.com/Ped1er/Spritpreise/releases/latest) herunterladen.
+2. APK auf dem Handy antippen und die Installation aus dieser Quelle erlauben.
+
+Updates einfach über die vorhandene App installieren, die Daten bleiben erhalten. Was sich geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).
+
+## Bauen
+
+Voraussetzungen: JDK 21 und Android SDK 37.
+
+```bash
+./gradlew assembleDebug        # Debug-APK, liegt danach unter app/build/outputs/apk/
+./gradlew testDebugUnitTest    # Unit-Tests
+./gradlew assembleRelease      # Release-APK
+```
+
+Signiert wird das Release-APK nur, wenn `release.jks` und `keystore.properties` im Projektordner liegen. Beide sind geheim und deshalb nicht im Repo. Updates lassen sich nur mit demselben Schlüssel installieren.
+
+## Datenquellen
+
+- Preise: [Tankerkönig](https://creativecommons.tankerkoenig.de) / MTS-K, CC BY 4.0
+- Karte: [OpenFreeMap](https://openfreemap.org), © OpenMapTiles
+- Ortssuche: [Photon](https://photon.komoot.io)
+- Kartendaten und Orte: © [OpenStreetMap-Mitwirkende](https://www.openstreetmap.org/copyright)
+
+## Mitwirkende
+
+- [@Ped1er](https://github.com/Ped1er): Idee, Vorgaben und Abnahme
+- [Claude](https://github.com/claude) von Anthropic: Entwicklung mit [Claude Code](https://claude.com/claude-code)
+
+## Lizenz
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): Jeder darf den Code privat und für andere nicht kommerzielle Zwecke nutzen, ändern und weitergeben. Kommerzielle Nutzung ist nicht erlaubt. Verbindlich ist der Lizenztext.
+
+Die Symbole stammen aus [Material Symbols](https://github.com/google/material-design-icons) (Apache 2.0). Für eingebundene Bibliotheken gelten deren eigene Lizenzen.

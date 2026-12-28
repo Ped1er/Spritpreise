@@ -1,0 +1,127 @@
+package de.local.spritpreise.core
+
+import kotlinx.serialization.Serializable
+import java.time.*
+import java.time.temporal.ChronoUnit
+
+/** Minuten ab Mitternacht; [to] ≤ [from] heißt: endet am Folgetag. 0–1440 = durchgehend. */
+@Serializable data class Span(val from: Int, val to: Int) { val end get() = if (to <= from) to + 1440 else to }
+
+/** Index 0–6 = Montag–Sonntag, 7 = Feiertag. Leere Liste = geschlossen. */
+@Serializable data class Week(val days: List<List<Span>>)
+
+val DAY_NAMES = listOf("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag", "Feiertag")
+val DAY_SHORT = listOf("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So", "Feiertag")
+val ALWAYS = Week(List(8) { listOf(Span(0, 1440)) })
+
+private fun minutes(t: String): Int? {
+    val p = t.trim().split(":"); val h = p.getOrNull(0)?.toIntOrNull() ?: return null; val m = p.getOrNull(1)?.toIntOrNull() ?: 0
+    return (h * 60 + m).takeIf { h in 0..24 && m in 0..59 && it <= 1440 }
+}
+
+private val STEMS = listOf("mo", "di", "mi", "do", "fr", "sa", "so")
+private fun day(t: String): Int? = if (t.startsWith("fei")) 7 else STEMS.indexOfFirst { t.startsWith(it) }.takeIf { it >= 0 }
+
+/** „Mo-Fr“, „Samstag, Sonntag, Feiertag“, „täglich ausser Sonn- und Feiertagen“ … – null, wenn etwas Unbekanntes vorkommt. */
+internal fun parseDays(text: String): Set<Int>? {
+    val t = text.lowercase().replace("ß", "ss").replace("sonn-", "sonntag,").trim()
+    val i = t.indexOf("ausser")
+    if (i >= 0) return (parseDays(t.substring(0, i).ifBlank { "täglich" }) ?: return null) - (parseDays(t.substring(i + 6)) ?: return null)
+    val out = sortedSetOf<Int>()
+    for (raw in t.split(",", "&", "/", "+", " und ", ";")) {
+        val s = raw.trim().trimEnd('.', ':'); if (s.isEmpty()) continue
+        val r = s.split("-", "–", " bis ").map { it.trim() }.filter { it.isNotEmpty() }
+        when {
+            s.startsWith("täglich") || s == "tgl" || s.startsWith("alle tage") -> out += 0..7
+            s.startsWith("werktag") -> out += 0..5
+            s.startsWith("wochenende") -> out += 5..6
+            r.size == 2 -> { val a = day(r[0]) ?: return null; val b = day(r[1]) ?: return null; if (a <= b) out += a..b else { out += a..6; out += 0..b } }
+            r.size == 1 -> out += day(r[0]) ?: return null
+            else -> return null
+        }
+    }
+    return out.takeIf { it.isNotEmpty() }
+}
+
+/** Betreiberangaben als Wochenplan; null, wenn nicht eindeutig lesbar. */
+fun Official.week(): Week? {
+    if (wholeDay) return ALWAYS
+    if (times.isEmpty()) return null
+    val d = List(8) { mutableListOf<Span>() }; var holiday = false
+    for (t in times) {
+        val days = parseDays(t.text) ?: return null; val a = minutes(t.start) ?: return null; val b = minutes(t.end) ?: return null
+        val span = if (a == b || a == 0 && b >= 1439) Span(0, 1440) else Span(a % 1440, b)
+        days.forEach { d[it] += span }; if (7 in days) holiday = true
+        if ("ausser" in t.text.lowercase().replace("ß", "ss") && "fei" in t.text.lowercase()) holiday = true
+    }
+    if (!holiday) d[7] += d[6]
+    return Week(d.map { l -> l.sortedBy { it.from } })
+}
+
+/** Bundesweite Feiertage; regionale sind ohne sicheres Bundesland nicht bestimmbar. */
+fun isHoliday(d: LocalDate): Boolean {
+    if (d.monthValue to d.dayOfMonth in setOf(1 to 1, 5 to 1, 10 to 3, 12 to 25, 12 to 26)) return true
+    val y = d.year; val a = y % 19; val b = y / 100; val c = y % 100
+    val h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30
+    val l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7; val m = (a + 11 * h + 22 * l) / 451; val n = h + l - 7 * m + 114
+    val easter = LocalDate.of(y, n / 31, n % 31 + 1)
+    return ChronoUnit.DAYS.between(easter, d) in setOf(-2L, 1L, 39L, 50L)
+}
+fun dayIndex(d: LocalDate) = if (isHoliday(d)) 7 else d.dayOfWeek.value - 1
+
+/** [change]: nächster Wechsel; null = durchgehend geöffnet bzw. in den nächsten Tagen geschlossen */
+class OpenAt(val open: Boolean, val change: LocalDateTime?)
+
+fun Week.at(now: LocalDateTime): OpenAt {
+    val base = now.toLocalDate().minusDays(1).atStartOfDay()
+    val spans = (0L..9L).flatMap { i -> days[dayIndex(base.toLocalDate().plusDays(i))].map { (i * 1440 + it.from) to (i * 1440 + it.end) } }.sortedBy { it.first }
+    val merged = mutableListOf<Pair<Long, Long>>()
+    // 23:59 → 00:00 ist in den Betreiberdaten eine durchgehende Öffnung
+    for (s in spans) { val l = merged.lastOrNull(); if (l != null && s.first <= l.second + 1) merged[merged.lastIndex] = l.first to maxOf(l.second, s.second) else merged += s }
+    val t = ChronoUnit.MINUTES.between(base, now)
+    merged.firstOrNull { t >= it.first && t < it.second }?.let { return OpenAt(true, if (it.second - t > 7 * 1440) null else base.plusMinutes(it.second)) }
+    return OpenAt(false, merged.firstOrNull { it.first > t }?.let { base.plusMinutes(it.first) })
+}
+
+private val RANGE = Regex("""(\d{2}\.\d{2}\.\d{4}), (\d{2}:\d{2}:\d{2}) - (\d{2}\.\d{2}\.\d{4}), (\d{2}:\d{2}:\d{2})""")
+private val STAMP = java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss")
+/** Zeitraum einer Sonderregelung wie „13.04.2017, 15:00:00 - 13.11.2017, 15:00:00: geschlossen“; null, wenn nicht lesbar */
+fun overrideRange(t: String): ClosedRange<LocalDateTime>? = RANGE.find(t)?.destructured?.let { (a, b, c, d) -> runCatching { LocalDateTime.parse("$a $b", STAMP)..LocalDateTime.parse("$c $d", STAMP) }.getOrNull() }
+
+/** Tankstellen und Preise gibt es nur in Deutschland, daher unabhängig von der Zeitzone des Geräts */
+val BERLIN: ZoneId = ZoneId.of("Europe/Berlin")
+
+class OpenInfo(val open: Boolean, val text: String, val own: Boolean)
+
+/**
+ * Eigene Zeiten gehen immer vor. Sonst zählt die (frische) Meldung der Preisabfrage; der Zeitplan ergänzt nur das „bis wann“.
+ * Bei veralteten Daten wird aus dem Zeitplan gerechnet, sofern es keine Sonderregelung gibt.
+ */
+fun openInfo(s: Station, own: Week?, official: Official?, now: LocalDateTime, nowMs: Long): OpenInfo {
+    own?.let { val a = it.at(now); return OpenInfo(a.open, describe(a, now), true) }
+    val special = official?.overrides.orEmpty().map { it to overrideRange(it) }.firstOrNull { (_, r) -> r == null || now in r }
+    if (special?.second != null && "geschlossen" in special.first.lowercase()) return OpenInfo(false, "Vorübergehend geschlossen", false)
+    val week = if (special == null) official?.week() else null
+    // Passte der Plan zum Zeitpunkt der Abfrage zur Meldung, gilt er auch für jetzt (sonst bliebe es nach Ladenschluss „geöffnet“)
+    if (week != null && (nowMs - s.at > 30 * 60_000 || week.at(now.minus(nowMs - s.at, ChronoUnit.MILLIS)).open == s.isOpen)) { val a = week.at(now); return OpenInfo(a.open, describe(a, now), false) }
+    return OpenInfo(s.isOpen, if (s.isOpen) "Geöffnet" else "Geschlossen", false)
+}
+
+private fun describe(a: OpenAt, now: LocalDateTime): String {
+    val c = a.change ?: return if (a.open) "Durchgehend geöffnet" else "Geschlossen"
+    val days = ChronoUnit.DAYS.between(now.toLocalDate(), c.toLocalDate())
+    val at = clock(c.hour * 60 + c.minute)
+    if (a.open) return "Geöffnet bis " + when { days == 0L || days == 1L && c.hour < 6 -> at; days == 1L -> "morgen $at"; else -> "${DAY_SHORT[c.dayOfWeek.value - 1]} $at" }
+    return "Geschlossen · öffnet " + when (days) { 0L -> at; 1L -> "morgen $at"; else -> "${DAY_SHORT[c.dayOfWeek.value - 1]} $at" }
+}
+
+fun clock(m: Int) = if (m == 1440) "24:00" else "%02d:%02d".format(m / 60 % 24, m % 60)
+fun List<Span>.label() = when { isEmpty() -> "geschlossen"; any { it.from == 0 && it.to == 1440 } -> "24 Stunden"; else -> joinToString(", ") { "${clock(it.from)}–${clock(it.to)}" } }
+
+/** Aufeinanderfolgende Tage mit gleichen Zeiten zusammengefasst: („Mo–Fr“, „06:00–22:00“) */
+fun Week.grouped(): List<Triple<String, String, IntRange>> {
+    val out = mutableListOf<Triple<String, String, IntRange>>(); var i = 0
+    while (i < 7) { var j = i; while (j < 6 && days[j + 1] == days[i]) j++
+        out += Triple(if (i == j) DAY_NAMES[i] else if (i == 0 && j == 6) "Täglich" else "${DAY_SHORT[i]}–${DAY_SHORT[j]}", days[i].label(), i..j); i = j + 1 }
+    return out + Triple(DAY_NAMES[7], days[7].label(), 7..7)
+}

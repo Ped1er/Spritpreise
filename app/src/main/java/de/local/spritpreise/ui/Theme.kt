@@ -1,0 +1,86 @@
+package de.local.spritpreise.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.unit.*
+import de.local.spritpreise.core.*
+import kotlinx.coroutines.delay
+import java.time.*
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** Farbpaare für günstig / mittel / teuer, unabhängig vom Hintergrundbild, weil sie eine feste Bedeutung haben */
+class Levels(val bg: List<Color>, val fg: List<Color>)
+private val LIGHT = Levels(listOf(0xFFB9EFC5, 0xFFFFE39A, 0xFFFFD3CC).map(::Color), listOf(0xFF06391B, 0xFF3B2A00, 0xFF5E1109).map(::Color))
+private val DARK = Levels(listOf(0xFF1E5B34, 0xFF5E4700, 0xFF7A2A20).map(::Color), listOf(0xFFC6F6CF, 0xFFFFE6A6, 0xFFFFDAD4).map(::Color))
+val LocalLevels = staticCompositionLocalOf { LIGHT }
+val LocalDark = staticCompositionLocalOf { false }
+
+@Composable fun AppTheme(mode: ThemeMode, content: @Composable () -> Unit) {
+    val dark = when (mode) { ThemeMode.SYSTEM -> isSystemInDarkTheme(); ThemeMode.LIGHT -> false; ThemeMode.DARK -> true }
+    val ctx = LocalContext.current
+    CompositionLocalProvider(LocalLevels provides if (dark) DARK else LIGHT, LocalDark provides dark) {
+        MaterialExpressiveTheme(colorScheme = if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx), motionScheme = MotionScheme.expressive(), content = content)
+    }
+}
+
+fun euro(p: Int) = "%d,%03d".format(p / 1000, p % 1000)
+private val TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.GERMANY); private val DATE = DateTimeFormatter.ofPattern("dd.MM. HH:mm", Locale.GERMANY)
+fun local(ms: Long): ZonedDateTime = Instant.ofEpochMilli(ms).atZone(BERLIN)
+fun stamp(ms: Long): String { val t = local(ms); return if (t.toLocalDate() == LocalDate.now(BERLIN)) t.format(TIME) else t.format(DATE) }
+fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "%.1f km".format(Locale.GERMANY, d)
+
+/** Preis wie an der Preistafel mit hochgestellter 9; vorgelesen wird der volle Betrag. */
+@Composable fun PriceText(p: Int?, style: TextStyle, color: Color = Color.Unspecified, modifier: Modifier = Modifier) {
+    val t = if (p == null) AnnotatedString("–") else buildAnnotatedString { append("%d,%02d".format(p / 1000, p % 1000 / 10)); withStyle(SpanStyle(fontSize = style.fontSize * .6f, baselineShift = BaselineShift(.55f))) { append("${p % 10}") } }
+    Text(t, modifier.semantics { contentDescription = if (p == null) "kein Preis" else "${euro(p)} Euro" }, color, style = style, maxLines = 1, softWrap = false)
+}
+
+@Composable fun Ic(id: Int, desc: String? = null, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) = Icon(painterResource(id), desc, modifier, tint)
+
+/** Verbundene Schaltflächengruppe (M3 Expressive) als Auswahl */
+@Composable fun <T> Choice(options: List<T>, selected: T, label: (T) -> String, modifier: Modifier = Modifier, desc: String = "", onSelect: (T) -> Unit) {
+    Row(modifier.semantics { if (desc.isNotEmpty()) contentDescription = desc }.selectableGroup(), Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+        options.forEachIndexed { i, o ->
+            ToggleButton(o == selected, { onSelect(o) }, Modifier.weight(1f).semantics { role = Role.RadioButton }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                shapes = when (i) { 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes(); options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes(); else -> ButtonGroupDefaults.connectedMiddleButtonShapes() }) {
+                Text(label(o), maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(8.sp, 14.sp, .5.sp)) }
+        }
+    }
+}
+
+/** Form für Listen aus eng gesetzten Segmenten: außen stark, innen schwach gerundet */
+fun segment(i: Int, n: Int): RoundedCornerShape { val a = if (i == 0) 24.dp else 6.dp; val b = if (i == n - 1) 24.dp else 6.dp; return RoundedCornerShape(a, a, b, b) }
+
+@Composable fun Segment(i: Int, n: Int, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, color: Color = MaterialTheme.colorScheme.surfaceContainer, content: @Composable ColumnScope.() -> Unit) {
+    val m = modifier.fillMaxWidth(); val body: @Composable () -> Unit = { Column(Modifier.padding(16.dp, 12.dp), content = content) }
+    if (onClick == null) Surface(m, segment(i, n), color, content = body) else Surface(onClick, m, shape = segment(i, n), color = color, content = body)
+}
+
+@Composable fun Section(t: String, modifier: Modifier = Modifier) = Text(t, modifier.padding(start = 8.dp, top = 20.dp, bottom = 8.dp).semantics { heading() }, MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmallEmphasized)
+
+@Composable fun Pill(text: String, bg: Color, fg: Color, icon: Int? = null, modifier: Modifier = Modifier) = Surface(modifier, CircleShape, bg, fg) {
+    Row(Modifier.padding(10.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) { if (icon != null) { Ic(icon, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)) }; Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium) } }
+
+@Composable fun Stepper(label: String, value: String, minus: () -> Unit, plus: () -> Unit) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.weight(1f)) { Text(label); Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+    FilledTonalIconButton(minus, shapes = IconButtonDefaults.shapes()) { Text("−", Modifier.semantics { contentDescription = "$label verringern" }, style = MaterialTheme.typography.titleLarge) }
+    Spacer(Modifier.width(4.dp))
+    FilledTonalIconButton(plus, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_add, "$label erhöhen") }
+}
+
+/** aktuelle Zeit, in festem Takt aktualisiert */
+@Composable fun ticking(ms: Long): Long { val t by produceState(System.currentTimeMillis(), ms) { while (true) { value = System.currentTimeMillis(); delay(ms) } }; return t }
+typealias R = de.local.spritpreise.R.drawable

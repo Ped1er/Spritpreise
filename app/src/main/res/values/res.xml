@@ -1,0 +1,9 @@
+<resources>
+  <string name="app_name">Spritpreise</string>
+  <string name="widget_desc">Preise deiner Favoriten auf dem Startbildschirm</string>
+  <color name="launcher_bg">#00696E</color>
+  <color name="window_bg">#F5FAFA</color>
+  <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+    <item name="android:windowBackground">@color/window_bg</item>
+  </style>
+</resources>

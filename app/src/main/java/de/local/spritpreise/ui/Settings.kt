@@ -1,0 +1,78 @@
+package de.local.spritpreise.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.unit.dp
+import de.local.spritpreise.Nav
+import de.local.spritpreise.core.*
+import de.local.spritpreise.data.*
+import kotlinx.coroutines.*
+import java.time.LocalDate
+import java.util.Locale
+
+private val UUID_RE = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+private const val SIGNUP = "https://onboarding.tankerkoenig.de"
+
+/** Eingabe mit Prüfung am Server; bei fehlender Verbindung wird der Key trotzdem übernommen. */
+@Composable private fun KeyField(core: Core, onDone: () -> Unit) {
+    var t by rememberSaveable { mutableStateOf("") }; var err by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; val scope = rememberCoroutineScope()
+    fun save() { val k = UUID_RE.find(t)?.value; if (k == null) { err = "Ein Key sieht so aus: 8-4-4-4-12 Zeichen aus 0–9 und a–f."; return }
+        busy = true; scope.launch { try { Api.prices(k, listOf("474e5046-deaf-4f9b-9a32-9797b778f047")); core.changeKey(k); onDone() } catch (e: ApiException) { if (e.badKey) err = e.message else { core.changeKey(k); onDone() } } finally { busy = false } } }
+    OutlinedTextField(t, { t = it; err = null }, Modifier.fillMaxWidth(), label = { Text("Tankerkönig-API-Key") }, placeholder = { Text("xxxxxxxx-xxxx-…") }, singleLine = true, isError = err != null, supportingText = err?.let { { Text(it) } }, leadingIcon = { Ic(R.ic_key) }, shape = segment(0, 1),
+        keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, false, KeyboardType.Password, ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }))
+    Button({ save() }, ButtonDefaults.shapes(), Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 56.dp), !busy && t.isNotBlank()) { if (busy) LoadingIndicator(Modifier.size(28.dp)) else Text("Key prüfen und speichern") }
+}
+
+@Composable fun Welcome(core: Core) { val ctx = LocalContext.current; val cs = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(24.dp)); Surface(Modifier.size(128.dp), MaterialShapes.Cookie9Sided.toShape(), cs.primaryContainer) { Box(contentAlignment = Alignment.Center) { Ic(R.ic_local_gas_station, null, Modifier.size(56.dp)) } }
+        Text("Spritpreise", Modifier.padding(top = 24.dp).semantics { heading() }, style = MaterialTheme.typography.displaySmallEmphasized)
+        Text("Aktuelle Preise aller Tankstellen in Deutschland – ohne Konto, Werbung und Tracking.", Modifier.padding(vertical = 12.dp), cs.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text("Die Preise liefert der freie Dienst Tankerkönig. Er vergibt kostenlose Schlüssel pro Person. Hast du in einer anderen Spritpreis-App schon einen eigenen Key eingetragen, kannst du ihn hier weiterverwenden.", Modifier.padding(bottom = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        KeyField(core) {}
+        OutlinedButton({ open(ctx, SIGNUP) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 56.dp), shapes = ButtonDefaults.shapes()) { Ic(R.ic_open_in_new, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Kostenlosen Key beantragen") }
+        TextButton({ core.changeKey(DEMO_KEY) }, Modifier.padding(top = 8.dp)) { Text("Erst mit Demo-Preisen ausprobieren") }
+    }
+}
+
+@Composable fun SettingsScreen(core: Core, nav: Nav) {
+    val set = core.data.settings; val ctx = LocalContext.current; val scope = rememberCoroutineScope(); val cs = MaterialTheme.colorScheme
+    var clear by remember { mutableStateOf(false) }; var pending by remember { mutableStateOf<String?>(null) }
+    fun say(t: String) { scope.launch { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(t) } }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { u -> if (u != null) scope.launch { say(try { val t = core.backup(); withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(u, "wt")!!.use { it.write(t.toByteArray()) } }; "Sicherung gespeichert" } catch (e: Exception) { "Speichern fehlgeschlagen: ${e.message}" }) } }
+    val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) scope.launch { try { pending = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(u)!!.use { it.readBytes().decodeToString() } } } catch (e: Exception) { say("Datei nicht lesbar: ${e.message}") } } }
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).verticalScroll(rememberScrollState()).padding(16.dp, 12.dp, 16.dp, 24.dp), Arrangement.spacedBy(2.dp)) {
+        Text("Einstellungen", Modifier.padding(start = 4.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized)
+        Section("Preisdaten")
+        Segment(0, 2, onClick = { nav.keyEdit = true }) { Text("API-Key"); Text(if (core.demo) "Demo – zeigt keine echten Preise. Hier eigenen Key eintragen." else "Eigener Key endet auf …${core.key.takeLast(4)}", color = if (core.demo) cs.error else cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+        Segment(1, 2) { Text("Preise der Favoriten im Hintergrund aufzeichnen"); Text("Für Preisverlauf und Preisalarme. Läuft nur mit eigenem Key; Im Ruhezustand verschiebt Android Abfragen, nachts auch um Stunden.", Modifier.padding(bottom = 8.dp), cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Choice(listOf(0, 1, 2, 4), set.background, { if (it == 0) "Aus" else "$it Std." }, Modifier.fillMaxWidth(), "Hintergrundabfrage") { h -> core.settings { it.copy(background = h) } } }
+        Section("Mein Fahrzeug")
+        Segment(0, 2) { Stepper("Übliche Tankmenge", "${set.liters} Liter", { core.settings { it.copy(liters = (it.liters - 5).coerceAtLeast(5)) } }) { core.settings { it.copy(liters = (it.liters + 5).coerceAtMost(200)) } } }
+        Segment(1, 2) { Stepper("Verbrauch", "%.1f l/100 km".format(Locale.GERMANY, set.consumption), { core.settings { it.copy(consumption = (Math.round(it.consumption * 2) / 2.0 - .5).coerceAtLeast(2.0)) } }) { core.settings { it.copy(consumption = (Math.round(it.consumption * 2) / 2.0 + .5).coerceAtMost(30.0)) } } }
+        Section("Darstellung")
+        Segment(0, 2) { Text("Design", Modifier.padding(bottom = 8.dp)); Choice(ThemeMode.entries, set.theme, { it.label }, Modifier.fillMaxWidth(), "Design") { m -> core.settings { it.copy(theme = m) } } }
+        Segment(1, 2, onClick = { core.settings { it.copy(showMap = !it.showMap) } }) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Karte anzeigen"); Text("Ohne Karte wird nur die Liste geladen", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }; Switch(set.showMap, null) } }
+        Section("Daten")
+        Segment(0, 3, onClick = { save.launch("Spritpreise-Sicherung-${LocalDate.now()}.json") }) { Text("Sicherung speichern"); Text("Orte, Favoriten, eigene Zeiten, Notizen und Verlauf – ohne API-Key", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+        Segment(1, 3, onClick = { load.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Sicherung einlesen") }
+        Segment(2, 3, onClick = { clear = true }) { Text("Preisverlauf löschen", color = cs.error) }
+        Section("Über")
+        Segment(0, 1) { Text("Spritpreise 1.1", style = MaterialTheme.typography.titleMedium)
+            Text("Kein Konto, keine Werbung, keine Statistik. Eigene Daten bleiben auf dem Gerät. Verbindungen gibt es nur zu Tankerkönig (Preise), Photon (Ortssuche) und OpenFreeMap (Karte).", Modifier.padding(vertical = 8.dp), cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            listOf("Preise: Tankerkönig / MTS-K, CC BY 4.0" to "https://creativecommons.tankerkoenig.de", "Karte: OpenFreeMap, © OpenMapTiles" to "https://openfreemap.org", "Kartendaten und Orte: © OpenStreetMap-Mitwirkende" to "https://www.openstreetmap.org/copyright").forEach { (t, u) -> TextButton({ open(ctx, u) }, contentPadding = PaddingValues(0.dp)) { Text(t) } } }
+    }
+    if (nav.keyEdit) ModalBottomSheet({ nav.keyEdit = false }, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp)) { Text("API-Key ändern", Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized); KeyField(core) { nav.keyEdit = false; say("Key gespeichert") }; TextButton({ open(ctx, SIGNUP) }, Modifier.fillMaxWidth()) { Text("Kostenlosen Key beantragen") } } }
+    if (clear) AlertDialog({ clear = false }, { TextButton({ clear = false; scope.launch { core.clearHistory(); say("Preisverlauf gelöscht") } }) { Text("Löschen") } }, dismissButton = { TextButton({ clear = false }) { Text("Abbrechen") } }, title = { Text("Gesamten Preisverlauf löschen?") }, text = { Text("Das lässt sich nicht rückgängig machen.") })
+    pending?.let { t -> AlertDialog({ pending = null }, { TextButton({ pending = null; scope.launch { say(try { core.restore(t); "Sicherung eingelesen" } catch (e: ApiException) { e.message!! }) } }) { Text("Ersetzen") } }, dismissButton = { TextButton({ pending = null }) { Text("Abbrechen") } }, title = { Text("Sicherung einlesen?") }, text = { Text("Orte, Favoriten, eigene Öffnungszeiten, Notizen, Alarme und Einstellungen werden ersetzt. Der Preisverlauf wird ergänzt.") }) }
+}
