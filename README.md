@@ -2,6 +2,13 @@
 
 Android-App für aktuelle Spritpreise in Deutschland, ohne Konto, Werbung und Tracking.
 
+> [!NOTE]
+> **Ein privates Projekt, vollständig mit KI entwickelt**
+>
+> Ich bin kein Entwickler. Diese App ist für meinen eigenen Alltag entstanden, und ihr Code wurde vollständig von einer KI (Claude) geschrieben. Ich teile sie gern, falls sie auch anderen nützt.
+>
+> Die Nutzung erfolgt auf eigene Verantwortung: Es gibt keine Garantie für Funktion, Richtigkeit oder Sicherheit und keinen Anspruch auf Support oder Updates. Preise und Öffnungszeiten können falsch oder veraltet sein. Sichere wichtige Daten bitte regelmäßig.
+
 <img src="docs/karte.png" width="240" alt="Karte und Liste der Tankstellen">
 <img src="docs/tankstelle.png" width="240" alt="Detailansicht einer Tankstelle">
 
