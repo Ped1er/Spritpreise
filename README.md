@@ -41,7 +41,7 @@ Die Preise liefert Tankerkönig. Einen kostenlosen Key gibt es unter [onboarding
 
 ## Technik
 
-Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance. Läuft auf Handys und Tablets ab Android 8.0, auch ohne Google-Play-Dienste. Ab Android 12 richten sich die Farben nach dem Hintergrundbild. Entwickelt für ein Pixel 9 mit GrapheneOS.
+Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance. Läuft auf Handys und Tablets ab Android 8.0, auch ohne Google-Play-Dienste. Ab Android 12 richten sich die Farben nach dem Hintergrundbild.
 
 Es gibt eine gemeinsame APK für alle Geräte mit ARM-Prozessor (`arm64-v8a` und `armeabi-v7a`), also praktisch alle Handys. Für den Emulator (`x86_64`) wird mit `-Pemulator` gebaut.
 

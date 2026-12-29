@@ -226,7 +226,8 @@ fun level(price: Int?, prices: List<Int>): Int? {
     return if (price <= prices.min()) 0 else ((prices.count { it < price } + (prices.count { it == price } - 1).coerceAtLeast(0) / 2.0) * 3 / prices.size).toInt().coerceIn(0, 2)
 }
 
-fun cents(tenths: Int) = "${num(tenths / 10.0)} ct"
+/** Zehntelcent; die Nachkommastelle entfällt nur, wenn sie null ist, denn nicht jeder Preis endet zwingend auf 9 */
+fun cents(tenths: Int) = "${num(tenths / 10.0, if (tenths % 10 == 0) 0 else 1)} ct"
 
 /** Alarm: meldet einmal beim Unterschreiten und erst wieder, wenn der Preis zwischendurch über der Grenze lag. */
 fun Alarm.check(price: Int?): Pair<Alarm, Boolean> = when {

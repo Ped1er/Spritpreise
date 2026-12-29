@@ -1,5 +1,7 @@
 package de.local.spritpreise.ui
 
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +26,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -143,18 +146,26 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     LaunchedEffect(order) { if (order != ordered.value) { val first = ordered.value.isEmpty(); ordered.value = order; if (!first) ls.scrollToItem(0) } }
     val head: @Composable () -> Unit = {
         FuelChoice(core, Modifier.fillMaxWidth())
-        Row(verticalAlignment = Alignment.CenterVertically) { val a = core.data.placeAlarms[place.id]
-            val bell: @Composable () -> Unit = { val on = a != null; val desc = if (a == null) tr(S.alarm_for, place.name) else tr(S.alarm_for_at, place.name, a.fuel.label, euro(a.limit))
-                OpenChip(on, if (a == null) tr(S.alarm) else "≤ ${euro(a.limit)}", if (on) R.ic_notifications_active else R.ic_notifications, !core.demo, desc, onAlarm) }
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                if (a != null) bell()
-                Box { var open by remember { mutableStateOf(false) }; val by = tr(when (set.sort) { Sort.PRICE -> S.price; Sort.DISTANCE -> S.distance; Sort.TOTAL -> S.with_trip })
-                    AssistChip({ open = true }, { Text(by, maxLines = 1) }, Modifier.semantics { contentDescription = "${tr(S.sort_by)}: $by"; role = Role.DropdownList }, leadingIcon = { Ic(R.ic_swap_vert, null, Modifier.size(18.dp)) }, trailingIcon = { Ic(R.ic_expand_more, null, Modifier.size(18.dp)) })
-                    DropdownMenu(open, { open = false }) { Sort.entries.forEach { s -> DropdownMenuItem({ Text(s.label) }, { open = false; if (s == Sort.TOTAL && core.origin(place) == null) onOrigin() else core.settings { it.copy(sort = s) } }, Modifier.semantics { selected = s == set.sort }, trailingIcon = { if (s == set.sort) Ic(R.ic_check) }) } } }
-                Chip(set.onlyOpen, tr(S.opened), if (set.onlyOpen) R.ic_check else null) { core.settings { it.copy(onlyOpen = !it.onlyOpen) } }
-                OpenChip(false, tr(S.km_n, place.radius), desc = tr(S.radius_of, place.radius), onClick = onOptions)
-                if (a == null) bell()
-                OpenChip(set.brands.isNotEmpty(), tr(S.brands) + if (set.brands.isEmpty()) "" else " · ${set.brands.size}", onClick = onOptions)
+        Row { val a = core.data.placeAlarms[place.id]
+            val by = tr(when (set.sort) { Sort.PRICE -> S.price; Sort.DISTANCE -> S.near; Sort.TOTAL -> S.trip }); val alarm = if (a == null) tr(S.alarm_short) else "≤ ${euro(a.limit)}"
+            val brands = set.brands.size; val filter = tr(S.filter); val filters = if (brands == 0) filter else "$filter · $brands"
+            val measurer = rememberTextMeasurer(); val style = MaterialTheme.typography.labelLarge; val density = LocalDensity.current
+            BoxWithConstraints(Modifier.weight(1f)) {
+                // Seitlich scrollen soll nie nötig sein: Reicht der Platz nicht, entfallen nacheinander Alarmtext, Haken, Anzahl der Marken und Pfeil. Hilft auch das nicht, bricht die Zeile mit vollen Beschriftungen um
+                val tight = remember(maxWidth, by, tr(S.opened), alarm, filters, set.onlyOpen, style, density) {
+                    fun w(s: String) = with(density) { measurer.measure(s, style, maxLines = 1).size.width.toDp() } + 1.dp
+                    // Innenabstände: 32 dp je Knopf mit Text, 18 dp je Symbol daneben, 50 dp für die Glocke, dazu drei Lücken
+                    val icon = 18.dp; val least = w(by) + w(tr(S.opened)) + w(filter) + 32.dp * 3 + 50.dp + 6.dp * 3
+                    val arrow = least + icon; val count = arrow + w(filters) - w(filter); val check = count + if (set.onlyOpen) icon else 0.dp
+                    when { check + w(alarm) <= maxWidth -> 0; check <= maxWidth -> 1; count <= maxWidth -> 2; arrow <= maxWidth -> 3; least <= maxWidth -> 4; else -> 0 } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box { var open by remember { mutableStateOf(false) }
+                        AssistChip({ open = true }, { Text(by, maxLines = 1) }, Modifier.semantics { contentDescription = "${tr(S.sort_by)}: ${set.sort.label}"; role = Role.DropdownList }, trailingIcon = if (tight < 4) { { Ic(R.ic_expand_more, null, Modifier.size(18.dp)) } } else null)
+                        DropdownMenu(open, { open = false }) { Sort.entries.forEach { s -> DropdownMenuItem({ Text(s.label) }, { open = false; if (s == Sort.TOTAL && core.origin(place) == null) onOrigin() else core.settings { it.copy(sort = s) } }, Modifier.semantics { selected = s == set.sort }, trailingIcon = { if (s == set.sort) Ic(R.ic_check) }) } } }
+                    Chip(set.onlyOpen, tr(S.opened), if (set.onlyOpen && tight < 2) R.ic_check else null) { core.settings { it.copy(onlyOpen = !it.onlyOpen) } }
+                    OpenChip(brands > 0, if (tight < 3) filters else filter, desc = "$filter: ${tr(S.radius_of, place.radius)}" + if (brands == 0) "" else ", ${tr(S.brands)}: $brands", onClick = onOptions)
+                    OpenChip(a != null, alarm.takeIf { tight == 0 }, if (a != null) R.ic_notifications_active else R.ic_notifications, !core.demo, if (a == null) tr(S.alarm_for, place.name) else tr(S.alarm_for_at, place.name, a.fuel.label, euro(a.limit)), onAlarm)
+                }
             }
             RefreshButton(load.busy) { core.refresh() }
         }
@@ -163,8 +174,6 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             Status(load, cache?.at, now, average(prices), if (cache == null) null else (if (list.size == 1) tr(S.stations_1) else tr(S.stations_n, list.size)) + if (list.size < all.size) tr(S.of_n, all.size) else "") }
         if (set.sort == Sort.TOTAL) core.origin(place)?.let { Text(tr(S.trip_from, it.label), Modifier.clip(CircleShape).clickable(onClickLabel = tr(S.origin_choose), onClick = onOrigin).padding(horizontal = 8.dp).padding(bottom = 8.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
-    // Das beste Angebot hebt sich ab, solange nichts gewählt ist und die Preise frisch sind
-    val top = list.firstOrNull()?.takeIf { it.open && it.s.price(set.fuel) != null && set.sort != Sort.DISTANCE && nav.selected == null && cache != null && now - cache.at < 60 * 60_000 }
     Column(modifier.then(if (low && tabs != null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier).padding(horizontal = 12.dp)) {
         if (!low) { tabs?.invoke(); head() }
         LazyColumn(Modifier.weight(1f), ls, PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
@@ -172,7 +181,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                 if (cache == null && !set.auto && load == Load()) Hint(tr(S.hint_manual))
                 if (cache != null && list.isEmpty()) Hint(if (all.isEmpty() && cache.stations.isNotEmpty()) tr(S.none_hidden) else if (all.isEmpty()) tr(S.none_near, place.radius) + (if (place.radius < 25) tr(S.none_near_more, place.radius) else "") else if (set.onlyOpen || set.brands.isNotEmpty()) tr(S.none_filter) else tr(S.none_fuel, set.fuel.label)) }
                 if (cache == null && load.busy) Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) { ContainedLoadingIndicator() } }
-            items(list.size, { list[it].s.id }) { i -> val e = list[i]; val first = top != null && i == 0; StationRow(core, e, if (first || top == null) i else i - 1, if (first) 1 else if (top != null) list.size - 1 else list.size, first, e.s.id == nav.selected, best, if (e.open) level(e.s.price(set.fuel), prices) else null, average(prices).takeIf { prices.size > 1 }, now, Modifier.animateItem().padding(bottom = if (first) 6.dp else 0.dp), if (showOnMap != null) tr(S.on_map) else tr(S.more_prices), { nav.detail = e.s.id }) {
+            items(list.size, { list[it].s.id }) { i -> val e = list[i]; StationRow(core, e, i, list.size, e.s.id == nav.selected, best, if (e.open) level(e.s.price(set.fuel), prices) else null, average(prices).takeIf { prices.size > 1 }, now, Modifier.animateItem(), if (showOnMap != null) tr(S.on_map) else tr(S.more_prices), { nav.detail = e.s.id }) {
                 if (showOnMap != null) { nav.selected = e.s.id; nav.focus++; nav.jump++; showOnMap() } else nav.selected = e.s.id.takeIf { it != nav.selected } } }
             if (list.isNotEmpty()) item("quelle") { Source() }
         }
@@ -181,9 +190,9 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 
 /** Schaltet um */
 @Composable private fun Chip(on: Boolean, text: String, icon: Int? = null, onClick: () -> Unit) = FilterChip(on, onClick, { Text(text, maxLines = 1) }, leadingIcon = icon?.let { { Ic(it, null, Modifier.size(18.dp)) } })
-/** Öffnet etwas; [on] hebt ihn nur hervor */
-@Composable private fun OpenChip(on: Boolean, text: String, icon: Int? = null, enabled: Boolean = true, desc: String? = null, onClick: () -> Unit) { val cs = MaterialTheme.colorScheme
-    AssistChip(onClick, { Text(text, maxLines = 1) }, Modifier.semantics { if (desc != null) contentDescription = desc }, enabled, leadingIcon = icon?.let { { Ic(it, null, Modifier.size(18.dp)) } }, border = if (on) null else AssistChipDefaults.assistChipBorder(enabled),
+/** Öffnet etwas; [on] hebt ihn nur hervor, ohne [text] bleibt das Symbol */
+@Composable private fun OpenChip(on: Boolean, text: String?, icon: Int? = null, enabled: Boolean = true, desc: String? = null, onClick: () -> Unit) { val cs = MaterialTheme.colorScheme
+    AssistChip(onClick, { if (text != null) Text(text, maxLines = 1) else if (icon != null) Ic(icon, null, Modifier.size(18.dp)) }, Modifier.semantics { if (desc != null) contentDescription = desc }, enabled, leadingIcon = icon?.takeIf { text != null }?.let { { Ic(it, null, Modifier.size(18.dp)) } }, border = if (on) null else AssistChipDefaults.assistChipBorder(enabled),
         colors = if (on) AssistChipDefaults.assistChipColors(cs.secondaryContainer, cs.onSecondaryContainer, cs.onSecondaryContainer) else AssistChipDefaults.assistChipColors(labelColor = cs.onSurfaceVariant, leadingIconContentColor = cs.onSurfaceVariant)) }
 
 @Composable fun Status(load: Load, at: Long?, now: Long, /** Durchschnitt im Umkreis */ mean: Int? = null, /** steht davor */ lead: String? = null) {
@@ -207,31 +216,31 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 @Composable fun Hint(t: String) = Text(t, Modifier.fillMaxWidth().padding(16.dp, 24.dp), MaterialTheme.colorScheme.onSurfaceVariant)
 @Composable fun Source() = Text(tr(S.source), Modifier.padding(16.dp, 12.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
 
-@Composable fun StationRow(core: Core, e: Entry, i: Int, n: Int, /** bestes Angebot, mit Ersparnis und Route */ top: Boolean, selected: Boolean, best: Int?, level: Int?, /** Durchschnitt im Umkreis */ mean: Int?, now: Long, modifier: Modifier, clickLabel: String, onInfo: () -> Unit, onClick: () -> Unit) {
-    val s = e.s; val set = core.view; val cs = MaterialTheme.colorScheme; val p = s.price(set.fuel); val info = remember(s, core.data.hours, core.official[s.id], now) { openInfo(s, core.data.hours[s.id], core.official[s.id], LocalDateTime.now(BERLIN), now) }
-    Segment(i, n, modifier.semantics { this.selected = selected; onClick(clickLabel) { onClick(); true } }, onClick, if (selected) cs.secondaryContainer else cs.surfaceContainer) {
+@Composable fun StationRow(core: Core, e: Entry, i: Int, n: Int, selected: Boolean, best: Int?, level: Int?, /** Durchschnitt im Umkreis */ mean: Int?, now: Long, modifier: Modifier, clickLabel: String, onInfo: () -> Unit, onClick: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current; val s = e.s; val set = core.view; val cs = MaterialTheme.colorScheme; val p = s.price(set.fuel); val info = remember(s, core.data.hours, core.official[s.id], now) { openInfo(s, core.data.hours[s.id], core.official[s.id], LocalDateTime.now(BERLIN), now) }
+    val details = tr(S.details_of, core.data.name(s))
+    // Klappt die Zeile am unteren Rand auf, läge der Knopf für die Details sonst außerhalb
+    val more = remember { BringIntoViewRequester() }; val before = remember { booleanArrayOf(selected) }; LaunchedEffect(selected) { if (selected && !before[0]) { delay(450); more.bringIntoView() }; before[0] = selected }
+    Segment(i, n, modifier.semantics { this.selected = selected; onClick(clickLabel) { onClick(); true }; customActions = listOf(CustomAccessibilityAction(details) { onInfo(); true }) }, onClick, if (selected) cs.secondaryContainer else cs.surfaceContainer) {
         PriceRow({
-            PricePill(p, level, top)
+            PricePill(p, level)
             if (p != null) Text(when { set.sort == Sort.TOTAL -> tr(S.trip_price, euro(effectivePrice(p, e.trip ?: 0.0, set.liters, set.consumption).roundToInt())); best != null && e.open && p == best -> tr(S.cheapest); best != null && e.open && p > best -> "+${cents(p - best)}"; else -> "" }, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-        }, { IconButton(onInfo, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_info, tr(S.details_of, core.data.name(s)), tint = cs.primary) } }) {
+        }, { IconButton({ navigate(ctx, s, core.data.name(s)) }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_navigation, tr(S.route_to, core.data.name(s)), tint = cs.primary) } }) {
             Row(verticalAlignment = Alignment.CenterVertically) { Text(core.data.name(s), Modifier.weight(1f, false), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis); if (core.isFav(s.id)) { Spacer(Modifier.width(4.dp)); Ic(R.ic_star_fill, tr(S.fav), Modifier.size(16.dp), cs.primary) } }
             Row { Text(km(e.trip?.takeIf { set.sort == Sort.TOTAL } ?: e.km), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false); Text(" · ${s.streetLine.ifBlank { s.place }}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             val clock = LocalDateTime.now(BERLIN); val calm = info.open && info.closing(clock, set.closingSoon) == null; Text(info.label(clock, set.closingSoon) + if (info.own) tr(S.own_time) else "", style = MaterialTheme.typography.bodySmall, color = if (calm) cs.onSurfaceVariant else cs.error, maxLines = if (calm && !large()) 1 else 2, overflow = TextOverflow.Ellipsis)
         }
-        val ctx = androidx.compose.ui.platform.LocalContext.current
-        AnimatedVisibility(top) { Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (set.sort == Sort.TOTAL) tr(S.best_trip) else if (p != null && mean != null) savingText(p, mean, set.liters) else "", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = if (large()) 5 else 2, overflow = TextOverflow.Ellipsis); Spacer(Modifier.width(12.dp)); RouteButton(ctx, s, core.data.name(s)) } }
         AnimatedVisibility(selected) {
             Column { PriceNotes(s, set, if (e.open) mean else null, now, cs.onSecondaryContainer, Modifier.padding(top = 6.dp))
             Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Fuel.entries.filter { it != set.fuel }.forEach { f -> Column(Modifier.weight(1f)) { Text(f.label, style = MaterialTheme.typography.labelSmall, color = cs.onSecondaryContainer); PriceText(s.price(f), MaterialTheme.typography.titleMedium) } }
-                if (!large()) RouteButton(ctx, s, core.data.name(s))
+                if (!large()) DetailsButton(details, Modifier.bringIntoViewRequester(more), onInfo)
             }
-            if (large()) RouteButton(ctx, s, core.data.name(s)) } }
+            if (large()) DetailsButton(details, Modifier.bringIntoViewRequester(more), onInfo) } }
     }
 }
 
-@Composable private fun RouteButton(ctx: android.content.Context, s: Station, name: String) = Button({ navigate(ctx, s, name) }, colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Ic(R.ic_navigation, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(tr(S.route)) }
+@Composable private fun DetailsButton(desc: String, modifier: Modifier, onClick: () -> Unit) { Button(onClick, modifier = modifier.semantics { contentDescription = desc }, colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Ic(R.ic_info, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(tr(S.details)) } }
 
 /** Kraftstoff umschalten (vorübergehend); bei mehreren Fahrzeugen steht das gewählte davor */
 @Composable fun FuelChoice(core: Core, modifier: Modifier) = Row(modifier, verticalAlignment = Alignment.CenterVertically) { CarSwitch(core)

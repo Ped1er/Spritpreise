@@ -20,7 +20,7 @@ class CoreTest {
         val arg = Regex("%[0-9][$]s"); fun args(t: String) = arg.findAll(t).map { it.value }.toSet()
         de.forEach { (k, v) -> assertEquals(k, args(v), args(en.getValue(k))); assertTrue(k, v.isNotBlank() && en.getValue(k).isNotBlank()) }
         val s = Station("a", "", lat = 0.0, lng = 0.0, isOpen = true, at = 1_000_000); val o = off(Triple("Mo-Fr", "06:00:00", "22:00:00")); fun l(t: String) = openInfo(s.copy(at = 0), null, o, dt(t), HOUR).text
-        val filter = Settings(brands = setOf(s.brandKey)); assertEquals("Freie Tankstelle", s.title); assertEquals("Geschlossen · öffnet morgen 06:00", l("2026-12-29T23:00")); assertEquals("1,8 ct", cents(18)); assertEquals("Mo–Fr", o.week()!!.grouped()[0].first)
+        val filter = Settings(brands = setOf(s.brandKey)); assertEquals("Freie Tankstelle", s.title); assertEquals("Geschlossen · öffnet morgen 06:00", l("2026-12-29T23:00")); assertEquals(listOf("1,8 ct", "1 ct", "10 ct", "0,5 ct"), listOf(18, 10, 100, 5).map(::cents)); assertEquals("Mo–Fr", o.week()!!.grouped()[0].first)
         use("values"); assertEquals("Independent station", s.title); assertEquals(1, arrange(listOf(Entry(s, 1.0, true)), filter).size); assertEquals("Closed · opens tomorrow 06:00", l("2026-12-29T23:00")); assertEquals("Open until 22:00", l("2026-12-29T12:00")); assertEquals("1.8 ct", cents(18)); assertEquals("Mon–Fri", o.week()!!.grouped()[0].first)
         // Angaben der Betreiber bleiben auch auf Englisch lesbar
         assertEquals("Temporarily closed", openInfo(s, null, Official(overrides = listOf("13.04.2017, 15:00:00 - 13.11.2027, 15:00:00: geschlossen")), dt("2026-12-29T12:00"), 0).text)

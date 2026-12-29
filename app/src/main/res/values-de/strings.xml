@@ -148,7 +148,9 @@
   <string name="stations_n">%1$s Tankstellen</string>
   <string name="stations_1">1 Tankstelle</string>
   <string name="of_n">" (von %1$s)"</string>
-  <string name="with_trip">mit Anfahrt</string>
+  <string name="trip">Anfahrt</string>
+  <string name="near">Nähe</string>
+  <string name="alarm_short">Alarm</string>
   <string name="hint_manual">Tippe auf Aktualisieren, um die Preise zu laden. Automatisch geschieht das nur, wenn es in den Einstellungen eingeschaltet ist.</string>
   <string name="options">Sortierung und Filter</string>
   <string name="none_filter">Kein Treffer mit diesen Filtern.</string>
@@ -171,6 +173,7 @@
   <string name="trip_price">mit Anfahrt %1$s</string>
   <string name="cheapest">günstigster</string>
   <string name="details_of">Details zu %1$s</string>
+  <string name="details">Details</string>
   <string name="sort_by">Sortieren nach</string>
   <string name="sort_total_text">Rechnet den Sprit für Hin- und Rückweg ein (%1$s l tanken, %2$s l/100 km; in den Einstellungen änderbar)</string>
   <string name="radius_n">Umkreis: %1$s km</string>
@@ -327,6 +330,7 @@
   <string name="backup_q">Sicherung einlesen?</string>
   <string name="replace">Ersetzen</string>
   <string name="about">Über</string>
+  <string name="about_repo">Quellcode, Änderungen und neue Versionen auf GitHub</string>
   <string name="about_prices">Preise: Tankerkönig / MTS-K, CC BY 4.0</string>
   <string name="about_map">Karte: OpenFreeMap, © OpenMapTiles</string>
   <string name="about_data">Kartendaten und Orte: © OpenStreetMap-Mitwirkende</string>
@@ -369,9 +373,8 @@
   <string name="use_all">Alle Tankfüllungen</string>
   <string name="battery">Alarme kommen zu spät?</string>
   <string name="battery_text">Manche Hersteller bremsen Apps im Hintergrund, z. B. Samsung, Xiaomi oder Huawei. Nimm Spritpreise in den Akku-Einstellungen von der Optimierung aus.</string>
-  <string name="alarms_how">Alarme legst du in den Details einer Tankstelle oder mit „Preisalarm“ über der Liste eines Orts an. Regelmäßig geprüft werden sie nur, wenn unter „%1$s“ die Hintergrundabfrage eingeschaltet ist.</string>
-  <string name="opened">Geöffnet</string>
-  <string name="best_trip">Günstigste mit Anfahrt</string>
+  <string name="alarms_how">Alarme legst du in den Details einer Tankstelle oder mit der Glocke über der Liste eines Orts an. Regelmäßig geprüft werden sie nur, wenn unter „%1$s“ die Hintergrundabfrage eingeschaltet ist.</string>
+  <string name="opened">Offen</string>
   <string name="route_to">Route zu %1$s</string>
   <string name="all_months">Alle Monate</string>
   <string name="cost_months">Kosten der letzten Monate</string>

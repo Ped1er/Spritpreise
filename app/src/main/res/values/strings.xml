@@ -148,7 +148,9 @@
   <string name="stations_n">%1$s stations</string>
   <string name="stations_1">1 station</string>
   <string name="of_n">" (of %1$s)"</string>
-  <string name="with_trip">incl. trip</string>
+  <string name="trip">Trip</string>
+  <string name="near">Nearby</string>
+  <string name="alarm_short">Alert</string>
   <string name="hint_manual">Tap refresh to load the prices. This only happens automatically if enabled in the settings.</string>
   <string name="options">Sort and filter</string>
   <string name="none_filter">No matches with these filters.</string>
@@ -171,6 +173,7 @@
   <string name="trip_price">incl. trip %1$s</string>
   <string name="cheapest">cheapest</string>
   <string name="details_of">Details for %1$s</string>
+  <string name="details">Details</string>
   <string name="sort_by">Sort by</string>
   <string name="sort_total_text">Includes the fuel for the round trip (refuelling %1$s l, %2$s l/100 km; adjustable in the settings)</string>
   <string name="radius_n">Radius: %1$s km</string>
@@ -327,6 +330,7 @@
   <string name="backup_q">Restore backup?</string>
   <string name="replace">Replace</string>
   <string name="about">About</string>
+  <string name="about_repo">Source code, changes and new versions on GitHub</string>
   <string name="about_prices">Prices: Tankerkönig / MTS-K, CC BY 4.0</string>
   <string name="about_map">Map: OpenFreeMap, © OpenMapTiles</string>
   <string name="about_data">Map data and places: © OpenStreetMap contributors</string>
@@ -369,9 +373,8 @@
   <string name="use_all">All fill-ups</string>
   <string name="battery">Alerts arriving late?</string>
   <string name="battery_text">Some manufacturers restrict background apps, e.g. Samsung, Xiaomi or Huawei. Exclude Spritpreise from optimisation in the battery settings.</string>
-  <string name="alarms_how">Create alerts in a station’s details or with “Price alert” above a place’s list. They are only checked regularly if background requests are enabled under “%1$s”.</string>
+  <string name="alarms_how">Create alerts in a station’s details or with the bell above a place’s list. They are only checked regularly if background requests are enabled under “%1$s”.</string>
   <string name="opened">Open</string>
-  <string name="best_trip">Cheapest incl. trip</string>
   <string name="route_to">Directions to %1$s</string>
   <string name="all_months">All months</string>
   <string name="cost_months">Costs in recent months</string>

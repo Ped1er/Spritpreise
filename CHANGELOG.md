@@ -1,5 +1,13 @@
 # Änderungen
 
+## 1.8 (30.12.2026)
+
+- Orte: Die günstigste Tankstelle ist nicht mehr größer als die anderen
+- Orte: Route-Symbol direkt an jeder Tankstelle wie bei den Favoriten. Die Details öffnet der Knopf, der beim Antippen einer Tankstelle erscheint, ebenso die Ersparnis.
+- Orte: Die Knöpfe über der Liste sind kürzer benannt und passen ohne seitliches Scrollen in eine Zeile. Umkreis und Marken stecken zusammen in „Filter“. Bei sehr großer Schrift oder schmaler Liste neben der Karte bricht die Zeile um.
+- Ganze Cent-Beträge ohne „,0“: „+1 ct“ statt „+1,0 ct“
+- „Daten und Info“ verlinkt diese Projektseite
+
 ## 1.7 (29.12.2026)
 
 **Läuft jetzt auf fast allen Handys**

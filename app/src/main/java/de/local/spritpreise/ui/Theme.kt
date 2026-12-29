@@ -57,8 +57,8 @@ fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "${num(d
 }
 
 /** Preisschild in der Farbe der Preisstufe, ohne Vergleich neutral */
-@Composable fun PricePill(p: Int?, level: Int?, big: Boolean = false) { val lv = LocalLevels.current; val cs = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(16.dp), color = level?.let { lv.bg[it] } ?: cs.surfaceContainerHighest, contentColor = level?.let { lv.fg[it] } ?: cs.onSurface) { PriceText(p, (if (big) MaterialTheme.typography.headlineSmallEmphasized else MaterialTheme.typography.titleLargeEmphasized).copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(10.dp, 4.dp)) } }
+@Composable fun PricePill(p: Int?, level: Int?) { val lv = LocalLevels.current; val cs = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(16.dp), color = level?.let { lv.bg[it] } ?: cs.surfaceContainerHighest, contentColor = level?.let { lv.fg[it] } ?: cs.onSurface) { PriceText(p, MaterialTheme.typography.titleLargeEmphasized.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(10.dp, 4.dp)) } }
 
 /** Sehr große Schrift: Nebeneinander passt dann nicht mehr alles */
 @Composable fun large() = LocalDensity.current.fontScale >= 1.5f
