@@ -92,6 +92,9 @@ class CoreTest {
         val f = List(10) { fav("f$it", 48.0 + it, 9.0) }; plan(emptyList(), f).single().let { assertNull(it.radius); assertEquals(10, it.favs.size) }
         val n = List(30) { fav("n$it", 51.0 + it * .002, 10.1) }; plan(listOf(far, a), n, favsFirst = true).let { assertEquals(30, it[0].favs.size); assertEquals(setOf("a"), it[0].places); assertEquals(2, it.size) }
         assertEquals(listOf(10, 10, 1), plan(emptyList(), List(21) { fav("w$it", 47.5 + it * .33, 9.0) }).map { it.favs.size })
+        // Mitfahrer: Nahes kommt mit, Entferntes löst keine eigene Anfrage aus
+        plan(listOf(a), emptyList(), spare = listOf(b, far), spareFavs = n + f).single().let { assertEquals(setOf("a", "b"), it.places); assertTrue(it.favs.containsAll(n.map { x -> x.id })) }
+        assertEquals(emptyList<Step>(), plan(emptyList(), emptyList(), spare = listOf(a), spareFavs = n))
         plan(listOf(a), listOf(n[0]), single = setOf("n0")).let { assertEquals(2, it.size); assertNull(it[1].radius) }
     }
     @Test fun planungVollstaendig() { val r = java.util.Random(7)

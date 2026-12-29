@@ -125,10 +125,10 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                 Status(load, cache?.at, now)
             }
             TextButton(onOptions) { Ic(R.ic_swap_vert, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(when (set.sort) { Sort.PRICE -> "Preis"; Sort.DISTANCE -> "Entfernung"; Sort.TOTAL -> "mit Anfahrt" } + if (set.onlyOpen || set.brands.isNotEmpty()) " · Filter" else "") }
-            RefreshButton(load.busy) { core.refreshAll() }
+            RefreshButton(load.busy) { core.refresh() }
         }
         LazyColumn(Modifier.weight(1f), ls, PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-            item("kopf") { Column { LoadCard(load, nav, { core.dismiss(place.id) }) { core.refreshAll() }
+            item("kopf") { Column { LoadCard(load, nav, { core.dismiss(place.id) }) { core.refresh() }
                 if (cache == null && !set.auto && load == Load()) Hint("Tippe auf Aktualisieren, um die Preise zu laden. Automatisch geschieht das nur, wenn es in den Einstellungen eingeschaltet ist.")
                 if (cache != null && list.isEmpty()) Hint(if (all.isEmpty()) "Im Umkreis von ${place.radius} km gibt es keine Tankstelle. Vergrößere den Umkreis unter „${"Sortierung und Filter"}“." else "Kein Treffer mit diesen Filtern.") }
                 if (cache == null && load.busy) Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) { ContainedLoadingIndicator() } }

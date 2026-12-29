@@ -19,11 +19,11 @@ import java.time.LocalDateTime
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         if (d.favs.isEmpty()) { Empty(R.ic_star, "Noch keine Favoriten", "Öffne die Details einer Tankstelle und tippe auf den Stern. Hier siehst du dann die Preise deiner Tankstellen auf einen Blick.", "Zu den Orten") { nav.tab = 0 }; return }
         val rows = remember(d.favs, d.hours, set.fuel, now) { val t = LocalDateTime.now(BERLIN); d.favs.map { it to openInfo(it, d.hours[it.id], core.official[it.id], t, now) }.sortedWith(compareBy({ it.first.price(set.fuel) == null }, { !it.second.open }, { it.first.price(set.fuel) })) }
-        Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Favoriten", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized); Status(load, d.favs.minOf { it.at }, now) }; RefreshButton(load.busy) { core.refreshAll() } }
+        Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Favoriten", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized); Status(load, d.favs.minOf { it.at }, now) }; RefreshButton(load.busy) { core.refresh() } }
         Choice(Fuel.entries, set.fuel, { it.label }, Modifier.fillMaxWidth().padding(horizontal = 12.dp), "Kraftstoff") { f -> core.settings { it.copy(fuel = f) } }
-        if (load.error != null || load.card) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)) { LoadCard(load, nav, { core.dismiss(Core.FAVS) }) { core.refreshAll() } }
+        if (load.error != null || load.card) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)) { LoadCard(load, nav, { core.dismiss(Core.FAVS) }) { core.refresh() } }
         val st = rememberPullToRefreshState()
-        PullToRefreshBox(load.busy, { core.refreshAll() }, Modifier.weight(1f), st, indicator = { PullToRefreshDefaults.LoadingIndicator(st, load.busy, Modifier.align(Alignment.TopCenter)) }) {
+        PullToRefreshBox(load.busy, { core.refresh() }, Modifier.weight(1f), st, indicator = { PullToRefreshDefaults.LoadingIndicator(st, load.busy, Modifier.align(Alignment.TopCenter)) }) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (core.demo) item("demo") { Text("Demo – keine echten Preise", Modifier.padding(8.dp), cs.error, style = MaterialTheme.typography.labelLarge) }
                 items(rows.size, { rows[it].first.id }) { i -> val (s, info) = rows[i]

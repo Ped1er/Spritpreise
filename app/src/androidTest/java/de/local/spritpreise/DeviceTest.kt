@@ -39,7 +39,7 @@ class DeviceTest {
         // Limit belegt: Fehlerkarte statt Abfrage, schließen lässt die Abfrage weiter warten, Key-Wechsel bricht sie ab
         Api.gate.done(android.os.SystemClock.elapsedRealtime())
         assertTrue(try { Api.prices(DEMO_KEY, listOf(id)); false } catch (e: ApiException) { e.wait > 0 })
-        core.foreground(true); core.show(true); core.refreshAll(); core.loads[Core.FAVS]!!.let { assertTrue(it.card && it.waitUntil > now) }
+        core.foreground(true); core.show(true); core.refresh(); core.loads[Core.FAVS]!!.let { assertTrue(it.card && it.waitUntil > now) }
         core.dismiss(Core.FAVS); core.loads[Core.FAVS]!!.let { assertTrue(!it.card && it.waitUntil > now) }
         core.changeKey(DEMO_KEY); delay(200); assertNull(core.loads[Core.FAVS])
 
@@ -50,9 +50,20 @@ class DeviceTest {
 
         // Manuell: Öffnen lädt nichts, der Knopf schon
         core.settings { it.copy(auto = false) }; core.update { d -> d.copy(favs = d.favs.map { it.copy(at = 1) }) }; Api.gate.done(android.os.SystemClock.elapsedRealtime())
-        core.show(true); assertNull(core.loads[Core.FAVS]); core.refreshAll(); assertTrue(core.loads[Core.FAVS]!!.waitUntil > 0)
+        core.show(true); assertNull(core.loads[Core.FAVS]); core.refresh(); assertTrue(core.loads[Core.FAVS]!!.waitUntil > 0)
         core.changeKey(DEMO_KEY); Api.gate.done(android.os.SystemClock.elapsedRealtime())
         val ort = core.addPlace("Test", 52.5, 13.4, 5); core.show(false); assertNull(core.loads[ort.id]); core.changePlace(ort.copy(radius = 7)); assertTrue(core.loads[ort.id]!!.waitUntil > 0); core.removePlace(ort.id); assertNull(core.loads[ort.id])
+
+        // Automatisch: nur der gezeigte Ort, ein Wechsel verwirft den vorigen, zurückwechseln lädt ihn wieder
+        core.settings { it.copy(auto = true) }; val x = core.addPlace("X", 53.5, 10.0, 5); val y = core.addPlace("Y", 48.1, 11.6, 5); core.foreground(true)
+        fun waits(id: String) = (core.loads[id]?.waitUntil ?: 0) > 0
+        core.show(false); assertTrue(waits(y.id) && !waits(x.id) && !waits(Core.FAVS))
+        core.update { it.copy(selected = x.id) }; core.show(false); assertTrue(waits(x.id) && !waits(y.id))
+        core.show(true); assertTrue(!waits(x.id) && waits(Core.FAVS)); core.show(false); assertTrue(waits(x.id) && !waits(Core.FAVS))
+        core.changeKey("00000000-1111-2222-3333-444444444444"); core.changeKey(DEMO_KEY); core.show(false); assertTrue(waits(x.id)) // nach Key-Wechsel wieder laden
+        // Manuell: ein Wunsch überlebt den Abstecher zu den Favoriten, sonst lädt nichts
+        core.settings { it.copy(auto = false) }; core.changeKey("00000000-1111-2222-3333-444444444444"); core.changeKey(DEMO_KEY); core.show(false); assertFalse(waits(x.id))
+        core.refresh(); assertTrue(waits(x.id)); core.show(true); assertTrue(!waits(x.id) && !waits(Core.FAVS)); core.show(false); assertTrue(waits(x.id))
         core.changeKey(""); core.settings { it.copy(auto = true) }; core.foreground(false)
     }
 }

@@ -1,5 +1,9 @@
 # Änderungen
 
+## 1.3 (29.12.2026)
+
+- Automatisch aktualisiert wird nur noch der angezeigte Ort, beim Öffnen der App und beim Ortswechsel, wenn die Preise älter als 5 Minuten sind. Orte und Favoriten in der Nähe kommen mit derselben Anfrage mit, weiter entfernte lösen keine eigene mehr aus.
+
 ## 1.2 (29.12.2026)
 
 - Höchstens eine Anfrage pro Minute an Tankerkönig, für alle Abfragen zusammen. Ist das Limit erreicht, erscheint ein Hinweis mit Countdown, danach wird automatisch geladen.

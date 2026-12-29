@@ -16,21 +16,22 @@ private class Target(val id: String, val lat: Double, val lng: Double, val r: Do
 private fun Target.within(lat: Double, lng: Double) = distanceKm(lat, lng, this.lat, this.lng).let { it + r <= REACH || place && it < .001 }
 
 /**
- * Verteilt Orte und Favoriten auf möglichst wenige Anfragen. Der erste Ort der Liste (oder mit [favsFirst] die Favoriten) steckt immer in der ersten.
+ * Verteilt die verlangten Orte und Favoriten auf möglichst wenige Anfragen. [spare] und [spareFavs] kommen nur mit, wenn sie in einen Kreis passen, und lösen nie eine eigene Anfrage aus. Der erste Ort der Liste (oder mit [favsFirst] die Favoriten) steckt immer in der ersten.
  * Der Mittelpunkt ist frei: Gesucht ist der Kreis, der das Wichtigste vollständig und dazu möglichst viel anderes enthält. [single] sind Favoriten, die nur einzeln abgefragt werden sollen.
  */
-fun plan(places: List<Place>, favs: List<Station>, favsFirst: Boolean = false, single: Set<String> = emptySet()): List<Step> {
+fun plan(places: List<Place>, favs: List<Station>, favsFirst: Boolean = false, single: Set<String> = emptySet(), spare: List<Place> = emptyList(), spareFavs: List<Station> = emptyList()): List<Step> {
     val p = places.mapTo(mutableListOf()) { Target(it.id, it.lat, it.lng, it.radius.toDouble()) }
     val f = favs.filter { it.id !in single }.mapTo(mutableListOf()) { Target(it.id, it.lat, it.lng, 0.0) }; val rest = favs.map { it.id }.filterTo(mutableListOf()) { it in single }
+    val s = (spare.map { Target(it.id, it.lat, it.lng, it.radius.toDouble()) } + spareFavs.filter { it.id !in single }.map { Target(it.id, it.lat, it.lng, 0.0) }).toMutableList()
     val steps = mutableListOf<Step>()
     fun ids(l: List<String>) = Step(0.0, 0.0, null, emptySet(), l.toSet())
     while (p.isNotEmpty() || f.isNotEmpty() || rest.isNotEmpty()) {
         val step = if (f.isNotEmpty() && (favsFirst && steps.isEmpty() || p.isEmpty())) {
             // Alle Favoriten in einem Kreis lohnt sich ab dem elften oder wenn dabei ein Ort mitkommt, sonst genügt die kleine Preisabfrage
-            val all = circle(f, p + f)?.takeIf { it.places.isNotEmpty() || f.size > 10 }
-            all ?: if (f.size <= 10) ids(f.map { it.id }) else circle(f.take(1), p + f)?.takeIf { it.favs.size > 10 } ?: ids(f.take(10).map { it.id })
-        } else if (p.isNotEmpty()) circle(p.take(1), p + f)!! else ids(rest.take(10))
-        steps += step; p.removeAll { it.id in step.places }; f.removeAll { it.id in step.favs }; rest.removeAll(step.favs)
+            val all = circle(f, p + f + s)?.takeIf { it.places.isNotEmpty() || f.size > 10 }
+            all ?: if (f.size <= 10) ids(f.map { it.id }) else circle(f.take(1), p + f + s)?.takeIf { it.favs.size > 10 } ?: ids(f.take(10).map { it.id })
+        } else if (p.isNotEmpty()) circle(p.take(1), p + f + s)!! else ids(rest.take(10))
+        steps += step; p.removeAll { it.id in step.places }; f.removeAll { it.id in step.favs }; rest.removeAll(step.favs); s.removeAll { it.id in step.places || it.id in step.favs }
     }
     return steps
 }

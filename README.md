@@ -17,7 +17,7 @@ Die Bilder zeigen den Demo-Modus mit erfundenen Preisen.
 ## Funktionen
 
 - **Preise im Umkreis:** Super E5, Super E10 und Diesel als Liste und auf der Karte, für gespeicherte Orte oder den eigenen Standort
-- **Aktualisierung:** automatisch oder auf Knopfdruck, alle Orte und Favoriten mit möglichst wenigen Anfragen
+- **Aktualisierung:** automatisch oder auf Knopfdruck, Orte und Favoriten in der Nähe kommen mit derselben Anfrage mit
 - **Sortierung:** nach Preis, Entfernung oder Preis inklusive Anfahrt
 - **Favoriten:** mit Widget für den Startbildschirm, eigenen Namen, Notizen und Öffnungszeiten
 - **Webseiten:** Seite der Marke oder eine selbst eingetragene Adresse

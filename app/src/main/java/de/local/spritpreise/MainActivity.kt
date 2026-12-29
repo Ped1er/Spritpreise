@@ -45,8 +45,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun ComponentActivity.Main(nav: Nav) {
     val core = core; val motion = MaterialTheme.motionScheme
-    androidx.lifecycle.compose.LifecycleStartEffect(Unit) { core.foreground(true); onStopOrDispose { core.foreground(false) } }
-    LifecycleResumeEffect(core.data.selected, nav.tab, core.key, core.data.settings.auto) { core.show(nav.tab == 1); onPauseOrDispose { } }
+    androidx.lifecycle.compose.LifecycleStartEffect(Unit) { core.foreground(true); onStopOrDispose { core.foreground(false, isChangingConfigurations) } }
+    LifecycleResumeEffect(core.data.selected, nav.tab, core.key, core.data.settings.auto) { if (nav.tab != 2) core.show(nav.tab == 1); onPauseOrDispose { } }
     BackHandler(nav.detail == null && nav.tab != 0) { nav.tab = 0 }
     BackHandler(nav.detail == null && nav.tab == 0 && nav.selected != null) { nav.selected = null }
     Box {
