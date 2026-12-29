@@ -1,5 +1,18 @@
 # Änderungen
 
+## 1.5 (29.12.2026)
+
+- App jetzt auch auf Englisch: Sprache wählbar zwischen System, Deutsch und Englisch
+- Einstellungen als kurze Übersicht mit Unterseiten
+- „Mein Kraftstoff“: Damit startet die App. Umschalten über der Liste gilt nur vorübergehend.
+- Fahrzeuge (auf Wunsch einschaltbar): mit eigenem Namen, Kraftstoff, Tankmenge und Verbrauch, Wechsel direkt über der Liste
+- Verbrauch je Fahrzeug von Hand oder berechnet aus Kilometerstand und getankten Litern
+- Start-Tab wählbar: Orte oder Favoriten
+- Ersparnis in Euro gegenüber dem Durchschnitt im Umkreis
+- Letzte Preisänderung je Kraftstoff, z. B. „vor 25 min um 2 ct gesenkt“
+- Tankstellen lassen sich ausblenden und in den Einstellungen wieder einblenden
+- Kraftstoff je Widget wählbar, beim Hinzufügen und später. Vorhandene Widgets folgen dem Standard der App.
+
 ## 1.4 (29.12.2026)
 
 - Öffnungszeiten aller Tankstellen kommen jetzt direkt beim Laden eines Orts mit (neue Schnittstelle von Tankerkönig). Ausnahmen wie vorübergehende Schließungen lädt die Detailseite still nach.

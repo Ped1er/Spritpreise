@@ -85,6 +85,18 @@ class DeviceTest {
         core.observed(listOf(near("a", 1750), near("b", 1600, false)), listOf(p)); delay(500); assertEquals(0, nm.activeNotifications.size)
         core.settings { it.copy(quiet = true, quietFrom = minute, quietTo = (minute + 30) % 1440) }; core.observed(listOf(near("a", 1690)), listOf(p)); delay(500); assertEquals(0, nm.activeNotifications.size); assertTrue(core.data.placeAlarms[p.id]!!.armed)
         core.settings { it.copy(quiet = false) }; core.observed(listOf(near("a", 1690), near("c", 1680)), listOf(p)); delay(1000); assertEquals(1, nm.activeNotifications.size); assertFalse(core.data.placeAlarms[p.id]!!.armed)
-        nm.cancelAll(); core.removePlace(p.id); assertTrue(core.data.placeAlarms.isEmpty()); core.changeKey("")
+        // Ausgeblendete Tankstellen lösen keinen Umkreis-Alarm aus
+        nm.cancelAll(); core.setPlaceAlarm(p.id, Alarm(Fuel.E10, 1700)); core.hide(near(id, 1500)); core.observed(listOf(near("a", 1750), near(id, 1500)), listOf(p)); delay(500); assertEquals(0, nm.activeNotifications.size); assertTrue(core.data.placeAlarms[p.id]!!.armed)
+        nm.cancelAll(); core.removePlace(p.id); assertTrue(core.data.placeAlarms.isEmpty())
+
+        // Kraftstoff: Umschalten gilt vorübergehend, das Fahrzeug gibt den Standard vor
+        core.settings { it.copy(fuel = Fuel.E10, liters = 45, consumption = 6.5) }; core.pick(Fuel.DIESEL); assertEquals(Fuel.DIESEL, core.view.fuel); assertEquals(Fuel.E10, core.data.fuel)
+        core.useVehicles(true); val car = core.data.car!!; assertEquals(listOf(Fuel.E10, 45, 6.5), listOf(car.fuel, car.liters, car.per100)); core.changeVehicle(car.id) { it.copy(fuel = Fuel.E5) }; assertEquals(Fuel.E5, core.fuel)
+        val second = core.addVehicle(); core.update { it.copy(vehicle = second) }; core.changeVehicle(second) { it.copy(auto = true, fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0))) }; assertEquals(5.0, core.view.consumption, .001)
+        val full = core.backup(); core.unhide(id); core.removeVehicle(second); core.removeVehicle(car.id); assertFalse(core.data.settings.vehicles); assertEquals(6.5, core.view.consumption, .001)
+        core.restore(full); assertEquals(second, core.data.car!!.id); assertEquals(5.0, core.data.per100, .001); assertTrue(core.data.hides(id))
+        assertTrue(bad(full.replace("\"km\":1500", "\"km\":900"))); assertTrue(bad(full.replace(second, "x"))); assertTrue(bad(full.replace("\"start\":0", "\"start\":7")))
+        core.setWidget(7, null, Fuel.DIESEL); assertEquals(Fuel.DIESEL, Core(ctx).widgetFuels[7]); core.setWidget(7, null, null); assertNull(Core(ctx).widgetFuels[7])
+        core.update { AppData() }; core.changeKey("")
     }
 }

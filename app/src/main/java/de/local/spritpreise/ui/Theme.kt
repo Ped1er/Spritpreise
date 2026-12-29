@@ -42,16 +42,16 @@ private fun gentle(s: ColorScheme) = if (s.primary.luminance() > .02f) s else s.
 @Composable fun buttonColors() = if (LocalDark.current) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
 @Composable fun toggleColors() = if (LocalDark.current) ToggleButtonDefaults.colors() else ToggleButtonDefaults.colors(checkedContainerColor = MaterialTheme.colorScheme.primaryContainer, checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer)
 
-fun euro(p: Int) = "%d,%03d".format(p / 1000, p % 1000)
-private val TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.GERMANY); private val DATE = DateTimeFormatter.ofPattern("dd.MM. HH:mm", Locale.GERMANY)
+fun euro(p: Int) = "%d%s%03d".format(Locale.ROOT, p / 1000, point, p % 1000)
+private val TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 fun local(ms: Long): ZonedDateTime = Instant.ofEpochMilli(ms).atZone(BERLIN)
-fun stamp(ms: Long): String { val t = local(ms); return if (t.toLocalDate() == LocalDate.now(BERLIN)) t.format(TIME) else t.format(DATE) }
-fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "%.1f km".format(Locale.GERMANY, d)
+fun stamp(ms: Long): String { val t = local(ms); return if (t.toLocalDate() == LocalDate.now(BERLIN)) t.format(TIME) else t.format(DateTimeFormatter.ofPattern(if (point == ',') "dd.MM. HH:mm" else "d MMM HH:mm", loc)) }
+fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "${num(d)} km"
 
 /** Preis wie an der Preistafel mit hochgestellter 9; vorgelesen wird der volle Betrag. */
 @Composable fun PriceText(p: Int?, style: TextStyle, color: Color = Color.Unspecified, modifier: Modifier = Modifier) {
-    val t = if (p == null) AnnotatedString("–") else buildAnnotatedString { append("%d,%02d".format(p / 1000, p % 1000 / 10)); withStyle(SpanStyle(fontSize = style.fontSize * .6f, baselineShift = BaselineShift(.55f))) { append("${p % 10}") } }
-    Text(t, modifier.semantics { contentDescription = if (p == null) "kein Preis" else "${euro(p)} Euro" }, color, style = style, maxLines = 1, softWrap = false)
+    val t = if (p == null) AnnotatedString("–") else buildAnnotatedString { append("%d%s%02d".format(Locale.ROOT, p / 1000, point, p % 1000 / 10)); withStyle(SpanStyle(fontSize = style.fontSize * .6f, baselineShift = BaselineShift(.55f))) { append("${p % 10}") } }
+    Text(t, modifier.semantics { contentDescription = if (p == null) tr(S.no_price) else tr(S.euros, euro(p)) }, color, style = style, maxLines = 1, softWrap = false)
 }
 
 @Composable fun Ic(id: Int, desc: String? = null, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) = Icon(painterResource(id), desc, modifier, tint)
@@ -82,9 +82,9 @@ fun segment(i: Int, n: Int): RoundedCornerShape { val a = if (i == 0) 24.dp else
 
 @Composable fun Stepper(label: String, value: String, minus: () -> Unit, plus: () -> Unit) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     Column(Modifier.weight(1f)) { Text(label); Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
-    FilledTonalIconButton(minus, shapes = IconButtonDefaults.shapes()) { Text("−", Modifier.semantics { contentDescription = "$label verringern" }, style = MaterialTheme.typography.titleLarge) }
+    FilledTonalIconButton(minus, shapes = IconButtonDefaults.shapes()) { Text("−", Modifier.semantics { contentDescription = tr(S.decrease, label) }, style = MaterialTheme.typography.titleLarge) }
     Spacer(Modifier.width(4.dp))
-    FilledTonalIconButton(plus, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_add, "$label erhöhen") }
+    FilledTonalIconButton(plus, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_add, tr(S.increase, label)) }
 }
 
 /** aktuelle Zeit, in festem Takt aktualisiert */

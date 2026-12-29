@@ -26,13 +26,17 @@ class Nav : ViewModel() {
     var tab by mutableIntStateOf(0); var detail by mutableStateOf<String?>(null)
     /** gewählte Tankstelle; [jump] zählt hoch, wenn die Liste dorthin blättern soll, [focus], wenn die Karte sie zeigen soll */
     var selected by mutableStateOf<String?>(null); var jump by mutableIntStateOf(0); var focus by mutableIntStateOf(0); var keyEdit by mutableStateOf(false)
+    /** geöffnete Unterseite der Einstellungen */
+    var page by mutableStateOf<Page?>(null)
+    /** Der Start-Tab ist schon gewählt */
+    var started = false
     val snack = SnackbarHostState()
 }
 
 class MainActivity : ComponentActivity() {
     private val nav: Nav by viewModels()
     override fun onCreate(state: Bundle?) {
-        super.onCreate(state); Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (state == null) handle(intent)
+        super.onCreate(state); (application as App).relabel(); Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (!nav.started) { nav.started = true; nav.tab = core.data.settings.start }; if (state == null) handle(intent)
         setContent {
             val mode = core.data.settings.theme; val sys = androidx.compose.foundation.isSystemInDarkTheme(); val dark = if (mode == ThemeMode.SYSTEM) sys else mode == ThemeMode.DARK
             LaunchedEffect(dark) { val s = SystemBarStyle.auto(0, 0) { dark }; enableEdgeToEdge(s, s) }
@@ -48,15 +52,16 @@ class MainActivity : ComponentActivity() {
     val core = core; val motion = MaterialTheme.motionScheme
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) { core.foreground(true); onStopOrDispose { core.foreground(false, isChangingConfigurations) } }
     LifecycleResumeEffect(core.data.selected, nav.tab, core.key, core.data.settings.auto) { if (nav.tab != 2) core.show(nav.tab == 1); onPauseOrDispose { } }
-    BackHandler(nav.detail == null && nav.tab != 0) { nav.tab = 0 }
+    val home = core.data.settings.start; BackHandler(nav.detail == null && nav.tab != home) { nav.tab = home }
     BackHandler(nav.detail == null && nav.tab == 0 && nav.selected != null) { nav.selected = null }
+    BackHandler(nav.detail == null && nav.tab == 2 && nav.page != null) { nav.page = null }
     Box {
         Scaffold(Modifier.covered(nav.detail != null), snackbarHost = { if (nav.detail == null) SnackbarHost(nav.snack) }, contentWindowInsets = WindowInsets(0), bottomBar = {
-            ShortNavigationBar { listOf(Triple("Orte", R.ic_map, 0), Triple("Favoriten", if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), Triple("Einstellungen", R.ic_settings, 2)).forEach { (t, i, n) -> ShortNavigationBarItem(nav.tab == n, { nav.tab = n }, { Ic(i) }, { Text(t) }) } }
+            ShortNavigationBar { listOf(Triple(tr(S.places), R.ic_map, 0), Triple(tr(S.widget_favs), if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), Triple(tr(S.settings), R.ic_settings, 2)).forEach { (t, i, n) -> ShortNavigationBarItem(nav.tab == n, { if (n == 2) nav.page = null; nav.tab = n }, { Ic(i) }, { Text(t) }) } }
         }) { pad ->
             Box(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize()) {
                 // Bleibt im Hintergrund erhalten, damit Karte und Listenposition nicht verloren gehen
-                val places = updateTransition(nav.tab == 0, "Orte"); val alpha by places.animateFloat({ if (targetState) tween(IN, OUT) else tween(OUT) }, "Deckkraft") { if (it) 1f else 0f }; val shift by places.animateFloat({ tween(OUT + IN, easing = GLIDE) }, "Versatz") { if (it) 0f else -1f }
+                val places = updateTransition(nav.tab == 0, "orte"); val alpha by places.animateFloat({ if (targetState) tween(IN, OUT) else tween(OUT) }, "Deckkraft") { if (it) 1f else 0f }; val shift by places.animateFloat({ tween(OUT + IN, easing = GLIDE) }, "Versatz") { if (it) 0f else -1f }
                 Box(Modifier.covered(nav.tab != 0).graphicsLayer { this.alpha = alpha; translationX = shift * size.width / SHIFT }) { PlacesScreen(core, nav) }
                 // Erst blendet der alte Reiter aus, dann der neue ein: Nie liegen zwei halb durchsichtige Ebenen übereinander
                 val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()

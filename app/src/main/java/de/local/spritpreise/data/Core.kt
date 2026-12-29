@@ -52,10 +52,40 @@ class Core(private val ctx: Context) {
     val loads = mutableStateMapOf<String, Load>()
     /** Orte der Orts-Widgets nach Widget-Nummer */
     val widgets = mutableStateMapOf<Int, String>().apply { prefs.all.forEach { (k, v) -> if (k.startsWith("widget_") && v is String) k.removePrefix("widget_").toIntOrNull()?.let { put(it, v) } } }
-    fun setWidget(id: Int, place: String?) {
-        if (place == null) widgets.remove(id) else widgets[id] = place
-        prefs.edit().apply { if (place == null) remove("widget_$id") else putString("widget_$id", place) }.apply(); Refresh.schedule(ctx, this)
+    /** Kraftstoff je Widget-Nummer; ohne Eintrag gilt der Standard der App */
+    val widgetFuels = mutableStateMapOf<Int, Fuel>().apply { prefs.all.forEach { (k, v) -> if (k.startsWith("kraftstoff_")) k.removePrefix("kraftstoff_").toIntOrNull()?.let { n -> Fuel.entries.firstOrNull { it.name == v }?.let { put(n, it) } } } }
+    /** [place] null: Favoriten-Widget oder entfernt */
+    fun setWidget(id: Int, place: String?, fuel: Fuel?) {
+        if (place == null) widgets.remove(id) else widgets[id] = place; if (fuel == null) widgetFuels.remove(id) else widgetFuels[id] = fuel
+        prefs.edit().apply { if (place == null) remove("widget_$id") else putString("widget_$id", place); if (fuel == null) remove("kraftstoff_$id") else putString("kraftstoff_$id", fuel.name) }.apply(); Refresh.schedule(ctx, this)
     }
+
+    // ---- Kraftstoff und Fahrzeug ----
+    /** vorübergehend gewählter Kraftstoff, null = Standard */
+    private var picked by mutableStateOf<Fuel?>(null)
+    val fuel get() = picked ?: data.fuel
+    fun pick(f: Fuel) { picked = f }
+    /** Einstellungen, wie sie gerade gelten: mit dem gezeigten Kraftstoff und den Werten des Fahrzeugs */
+    val view get() = data.settings.copy(fuel = fuel, liters = data.liters, consumption = data.per100)
+    /** Verlassen der App (elapsedRealtime), 0 = im Vordergrund */
+    private var left = 0L
+    /** Beim ersten Einschalten entsteht ein Fahrzeug aus den bisherigen Werten */
+    fun useVehicles(on: Boolean) = update { d -> d.copy(settings = d.settings.copy(vehicles = on), vehicles = if (on && d.vehicles.isEmpty()) listOf(Vehicle(UUID.randomUUID().toString(), tr(S.car_mine), d.settings.fuel, d.settings.liters, d.settings.consumption)) else d.vehicles) }
+    fun addVehicle(): String { val id = UUID.randomUUID().toString(); update { d -> d.copy(vehicles = d.vehicles + Vehicle(id, generateSequence(d.vehicles.size + 1) { it + 1 }.map { tr(S.car_n, it) }.first { n -> d.vehicles.none { it.name == n } }, d.fuel, d.liters, Math.round(d.per100 * 10) / 10.0)) }; return id }
+    /** Ausdrückliche Wahl beendet auch das vorübergehende Umschalten */
+    fun selectVehicle(id: String) { picked = null; update { it.copy(vehicle = id) } }
+    fun standard(f: Fuel) { picked = null; settings { it.copy(fuel = f) } }
+    fun changeVehicle(id: String, f: (Vehicle) -> Vehicle) = update { d -> d.copy(vehicles = d.vehicles.map { if (it.id == id) f(it) else it }) }
+    /** Ohne Fahrzeug gelten wieder die einfachen Werte */
+    fun removeVehicle(id: String) = update { d -> val l = d.vehicles.filter { it.id != id }; d.copy(vehicles = l, vehicle = d.vehicle.takeIf { it != id }, settings = if (l.isEmpty()) d.settings.copy(vehicles = false) else d.settings) }
+
+    // ---- Ausgeblendete Tankstellen ----
+    fun hide(s: Station) = update { d -> if (d.hides(s.id)) d else d.copy(hidden = d.hidden + Hidden(s.id, d.name(s), s.address)) }
+    fun unhide(id: String) = update { d -> d.copy(hidden = d.hidden.filter { it.id != id }) }
+    /** Durchschnitt der geöffneten Tankstellen in der Umgebung von [s], sofern etwa gleich alt; null, wenn es keinen Vergleich gibt */
+    fun meanAround(s: Station, fuel: Fuel): Int? { val now = LocalDateTime.now(BERLIN); val ms = System.currentTimeMillis()
+        val c = (listOfNotNull(shownPlace?.let { caches[it.id] }) + caches.values).firstOrNull { c -> kotlin.math.abs(c.at - s.at) < HOUR / 2 && c.stations.any { it.id == s.id } } ?: return null
+        return average(c.stations.filter { !data.hides(it.id) && openInfo(it, data.hours[it.id], official[it.id], now, ms).open }.mapNotNull { it.price(fuel) }.takeIf { it.size > 1 }.orEmpty()) }
     /** Orte, die auch im Hintergrund aktuell bleiben sollen: mit Alarm oder Widget */
     private fun watched() = data.places.map { it.id }.filter { it in data.placeAlarms || it in widgets.values }
     /** Gibt es im Hintergrund etwas zu tun? */
@@ -71,9 +101,10 @@ class Core(private val ctx: Context) {
     fun update(f: (AppData) -> AppData) {
         val old = data; val new = f(old); if (new == old) return
         data = new; write("app", AppData.serializer(), new)
+        if (new.fuel != old.fuel || new.car?.id != old.car?.id) picked = null
         if (new.settings.strict != old.settings.strict) { Api.gate.strict = new.settings.strict; forced.clear(); start() } // Wartezeiten neu berechnen
         if (new.settings.background != old.settings.background || new.favs.isEmpty() != old.favs.isEmpty() || new.placeAlarms.keys != old.placeAlarms.keys || new.places.size != old.places.size) Refresh.schedule(ctx, this)
-        if (new.favs != old.favs || new.names != old.names || new.settings != old.settings || widgets.isNotEmpty() && (new.places != old.places || new.hours != old.hours)) scope.launch { runCatching { refreshWidget(ctx) } }
+        if (new.favs != old.favs || new.names != old.names || new.settings != old.settings || new.fuel != old.fuel || widgets.isNotEmpty() && (new.places != old.places || new.hours != old.hours || new.hidden != old.hidden)) scope.launch { runCatching { refreshWidget(ctx) } }
     }
     fun settings(f: (Settings) -> Settings) = update { it.copy(settings = f(it.settings)) }
 
@@ -82,7 +113,7 @@ class Core(private val ctx: Context) {
         stopLoading()
         if (wasDemo != demo) { // erfundene Demo-Preise nie mit echten mischen
             caches.keys.toList().forEach(::dropCache); if (widgets.isNotEmpty()) scope.launch { runCatching { refreshWidget(ctx) } }
-            update { d -> d.copy(favs = d.favs.map { it.copy(e5 = null, e10 = null, diesel = null, at = 0) }) }
+            update { d -> d.copy(favs = d.favs.map { it.copy(e5 = null, e10 = null, diesel = null, at = 0, changes = emptyMap()) }) }
         }
         Refresh.schedule(ctx, this)
     }
@@ -141,7 +172,10 @@ class Core(private val ctx: Context) {
     private val shownPlace get() = data.places.firstOrNull { it.id == data.selected } ?: data.places.firstOrNull()
 
     /** App im Vordergrund? Nur dann werden Orte abgefragt. Drehen zählt nicht als erneutes Öffnen. */
-    fun foreground(on: Boolean, rotating: Boolean = false) { visible = on; if (on && data.settings.widgets != Backdrop.FULL) scope.launch { runCatching { refreshWidget(ctx) } }; if (!on && !rotating) { checked = null; wishes.clear(); forced.clear() } }
+    fun foreground(on: Boolean, rotating: Boolean = false) { visible = on
+        // Nach längerer Pause beginnt die App wieder mit dem eigenen Kraftstoff
+        if (on) { if (left > 0 && SystemClock.elapsedRealtime() - left > HOUR / 4) picked = null; left = 0 } else if (!rotating) left = SystemClock.elapsedRealtime()
+        if (on && data.settings.widgets != Backdrop.FULL) scope.launch { runCatching { refreshWidget(ctx) } }; if (!on && !rotating) { checked = null; wishes.clear(); forced.clear() } }
     /** Ort, der seit dem Öffnen der App oder dem letzten Ortswechsel schon automatisch geprüft wurde */
     private var checked: String? = null
     /** Ansicht geöffnet oder gewechselt: Automatisch lädt nur sie, einmal je Öffnen oder Ortswechsel und nur bei Preisen über 5 Minuten. */
@@ -218,7 +252,7 @@ class Core(private val ctx: Context) {
 
     private suspend fun run() = coroutineScope {
         var located = false; var locating: Job? = null; var hint: Pair<String, String>? = null
-        suspend fun position(id: String): Boolean = try { val (a, b) = locate(); data.places.firstOrNull { it.id == id }?.let { if (viewed == id && distanceKm(it.lat, it.lng, a, b) > .3) ask(id, System.currentTimeMillis()) }; update { d -> d.copy(places = d.places.map { if (it.id == id) it.copy(lat = a, lng = b) else it }) }; true } catch (e: ApiException) { if (visible && shownPlace?.id == id) hint = id to "${e.message} Gezeigt wird die Umgebung der letzten bekannten Position."; false }
+        suspend fun position(id: String): Boolean = try { val (a, b) = locate(); data.places.firstOrNull { it.id == id }?.let { if (viewed == id && distanceKm(it.lat, it.lng, a, b) > .3) ask(id, System.currentTimeMillis()) }; update { d -> d.copy(places = d.places.map { if (it.id == id) it.copy(lat = a, lng = b) else it }) }; true } catch (e: ApiException) { if (visible && shownPlace?.id == id) hint = id to tr(S.gps_last, "${e.message}"); false }
         missing.clear()
         while (true) {
             // Eigenen Standort einmal je Durchlauf bestimmen; ein Ortswechsel beendet das Warten darauf
@@ -239,7 +273,7 @@ class Core(private val ctx: Context) {
                 if (e.wait > 0) continue
                 // Nicht wiederholen, der nächste Anlass startet neu. Was inzwischen zusätzlich verlangt wurde, kommt noch dran.
                 asks.keys.filter { it in steps[0].places || it == FAVS && steps[0].favs.isNotEmpty() }.forEach { asks.remove(it); wishes -= it; cards -= it; forced -= it; loads[it] = Load(error = e.message, badKey = e.badKey) }
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { viewed?.let { loads[it] = Load(error = "Unerwarteter Fehler: ${e.message}") }; asks.clear(); wishes.clear(); cards.clear(); break } finally { running = null; if (rate == Rate.FORCE) forced.remove(shown) }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { viewed?.let { loads[it] = Load(error = tr(S.err_other, "${e.message}")) }; asks.clear(); wishes.clear(); cards.clear(); break } finally { running = null; if (rate == Rate.FORCE) forced.remove(shown) }
             hint?.let { (id, t) -> if (caches[id] != null && loads[id]?.busy != true && duePlaces().none { it.id == id }) { loads[id] = Load(error = t); hint = null } }
         }
         locating?.cancel()
@@ -299,7 +333,7 @@ class Core(private val ctx: Context) {
         // Umkreis-Alarme: Es zählt die günstigste geöffnete Tankstelle
         val found = mutableListOf<Triple<Station, Alarm, Place>>()
         for (p in places) { val a = data.placeAlarms[p.id] ?: continue
-            val s = list.filter { it.price(a.fuel) != null && open(it) && distanceKm(p.lat, p.lng, it.lat, it.lng) <= p.radius }.minByOrNull { it.price(a.fuel)!! } ?: continue
+            val s = list.filter { !data.hides(it.id) && it.price(a.fuel) != null && open(it) && distanceKm(p.lat, p.lng, it.lat, it.lng) <= p.radius }.minByOrNull { it.price(a.fuel)!! } ?: continue
             val (n, hit) = a.check(s.price(a.fuel)); if (hit && quiet) continue
             if (n != a) update { d -> d.copy(placeAlarms = d.placeAlarms + (p.id to n)) }; if (hit) found += Triple(s, a, p) }
         found.forEach { (s, a, p) -> notifyAlarm(ctx, s, a, data.name(s), p) }
@@ -356,7 +390,7 @@ class Core(private val ctx: Context) {
     private fun merge(ids: List<String>, p: Map<String, PriceInfo>) {
         val now = System.currentTimeMillis()
         fun merge(s: Station): Station { if (s.id !in ids) return s; val i = p[s.id]
-            return if (i?.open == true) s.copy(e5 = i.e5, e10 = i.e10, diesel = i.diesel, isOpen = true, at = now) else if (i?.keep == true) s.copy(isOpen = false, at = now) else s.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = now) }
+            return if (i?.open == true) s.priced(i.e5, i.e10, i.diesel).copy(isOpen = true, at = now) else if (i?.keep == true) s.copy(isOpen = false, at = now) else s.priced(null, null, null).copy(isOpen = false, at = now) }
         val seen = ids.mapNotNull { station(it)?.let(::merge) }
         update { d -> d.copy(favs = d.favs.map(::merge)) }
         caches.toMap().forEach { (id, c) -> if (c.stations.any { it.id in ids }) caches[id] = PlaceCache(c.at, c.lat, c.lng, c.radius, c.stations.map(::merge)) }
@@ -372,10 +406,10 @@ class Core(private val ctx: Context) {
     suspend fun restore(text: String) = scope.async { load(text) }.await()
     private suspend fun load(text: String) {
         val b = withContext(Dispatchers.Default) { runCatching { json.decodeFromString(Backup.serializer(), text) }.getOrNull()?.takeIf { it.format == FORMAT && valid(it.data) } }
-            ?: throw ApiException("Das ist keine Spritpreise-Sicherung.")
+            ?: throw ApiException(tr(S.err_backup))
         stopLoading(); caches.keys.toList().forEach(::dropCache)
         // Preise neu abfragen statt alte (oder Demo-)Preise als aktuell zu zeigen
-        update { b.data.copy(webs = b.data.webs.filterValues { webAddress(it) == it }, favs = b.data.favs.map { it.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0) }) }; Refresh.schedule(ctx, this)
+        update { b.data.copy(webs = b.data.webs.filterValues { webAddress(it) == it }, favs = b.data.favs.map { it.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0, changes = emptyMap()) }) }; Refresh.schedule(ctx, this)
     }
     private fun valid(d: AppData): Boolean {
         fun uuid(s: String) = s.length == 36 && runCatching { UUID.fromString(s) }.isSuccess
@@ -383,7 +417,9 @@ class Core(private val ctx: Context) {
         return d.places.map { it.id }.let { it.size == it.toSet().size } && d.favs.map { it.id }.let { it.size == it.toSet().size } &&
             d.places.all { uuid(it.id) && pos(it.lat, it.lng) && it.radius in 1..25 } && d.favs.all { uuid(it.id) && pos(it.lat, it.lng) } &&
             d.hours.values.all { w -> w.days.size == 8 && w.days.all { l -> l.all { it.from in 0..1439 && it.to in 0..1440 } } } &&
-            d.settings.let { it.background in 0..24 && it.closingSoon in 0..240 && it.quietFrom in 0..1439 && it.quietTo in 0..1439 && it.liters in 1..500 && it.consumption in .1..100.0 }
+            d.vehicles.map { it.id }.let { it.size == it.toSet().size } && d.vehicles.all { v -> uuid(v.id) && v.liters in 1..500 && v.consumption in .1..100.0 && v.fills.all { it.km in 0..9_999_999 && it.liters in 0.0..MAX_FILL } && v.fills.zipWithNext().all { (a, b) -> a.km < b.km && b.liters > 0 } } &&
+            d.hidden.map { it.id }.let { it.size == it.toSet().size } && d.hidden.all { uuid(it.id) } &&
+            d.settings.let { it.start in 0..1 && it.background in 0..24 && it.closingSoon in 0..240 && it.quietFrom in 0..1439 && it.quietTo in 0..1439 && it.liters in 1..500 && it.consumption in .1..100.0 }
     }
 
     // ---- Standort, ohne Google-Dienste ----
@@ -392,15 +428,15 @@ class Core(private val ctx: Context) {
     /** Auf rund 100 m gerundet: genügt für die Umkreissuche und verrät dem Server weniger. */
     @SuppressLint("MissingPermission")
     suspend fun locate(): Pair<Double, Double> {
-        if (!mayLocate()) throw ApiException("Für „Mein Standort“ fehlt die Berechtigung. Orte funktionieren auch ohne.")
+        if (!mayLocate()) throw ApiException(tr(S.gps_denied))
         val m = ctx.getSystemService(LocationManager::class.java)
-        if (!m.isLocationEnabled) throw ApiException("Der Standort ist in den Schnelleinstellungen ausgeschaltet.")
+        if (!m.isLocationEnabled) throw ApiException(tr(S.gps_off))
         val use = listOf(LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in m.allProviders && m.isProviderEnabled(it) }
         val last = use.mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.elapsedRealtimeNanos }
         val fresh = last?.takeIf { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 60_000_000_000 }
         // Alle Quellen gleichzeitig fragen, die erste Antwort gewinnt (ohne Netzwerkortung bleibt nur GPS)
         val l = fresh ?: withTimeoutOrNull(30_000) { firstOf(use) { p -> one(m, p) } } ?: last?.takeIf { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 900_000_000_000 }
-            ?: throw ApiException("Standort nicht gefunden. Im Freien klappt es meist besser, ebenso mit der Berechtigung „Genau“.")
+            ?: throw ApiException(tr(S.gps_fail))
         fun r(d: Double) = Math.round(d * 1000) / 1000.0
         return r(l.latitude) to r(l.longitude)
     }

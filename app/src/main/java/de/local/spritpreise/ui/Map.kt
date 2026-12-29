@@ -56,7 +56,7 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
                 ?: m.queryRenderedFeatures(RectF(c.x - r, c.y - r, c.x + r, c.y + r), "$SRC-punkt").minByOrNull { f -> (f.geometry() as? Point)?.let { m.projection.toScreenLocation(LatLng(it.latitude(), it.longitude())).let { q -> hypot(q.x - c.x, q.y - c.y) } } ?: 1e9f }
             select(hit?.getStringProperty("id")); true
         }
-        view.contentDescription = "Karte der Tankstellen, alle Einträge stehen auch in der Liste"; map = m
+        view.contentDescription = tr(S.map_desc); map = m
     } }
     LaunchedEffect(map, dark) { val m = map ?: return@LaunchedEffect; style = null
         m.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/" + if (dark) "dark" else "liberty")) { s ->
@@ -74,7 +74,7 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
         fun feature(e: Entry, i: Int, sel: Boolean): Feature {
             val p = e.s.price(fuel); val l = if (e.open) level(p, prices) else null
             val bg = if (sel) colors.selBg else l?.let { colors.bg[it] } ?: colors.closedBg; val fg = if (sel) colors.selFg else l?.let { colors.fg[it] } ?: colors.closedFg
-            val t = p?.let { "%d,%02d".format(it / 1000, it % 1000 / 10) } ?: "–"; val key = "$t|$bg|$fg|$sel"
+            val t = p?.let { "%d%s%02d".format(java.util.Locale.ROOT, it / 1000, point, it % 1000 / 10) } ?: "–"; val key = "$t|$bg|$fg|$sel"
             if (s.getImage(key) == null) s.addImage(key, pill(t, p?.let { "${it % 10}" } ?: "", bg, fg, colors.edge, density.density * if (sel) 1.25f else 1f))
             return Feature.fromGeometry(Point.fromLngLat(e.s.lng, e.s.lat)).apply { addStringProperty("id", e.s.id); addStringProperty("bild", key); addStringProperty("farbe", "#%06X".format(bg and 0xFFFFFF)); addNumberProperty("rang", (if (e.open) 0 else 100_000) + (p ?: 50_000) + i / 1000.0) }
         }
@@ -100,7 +100,7 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
         // Innenabstand ausdrücklich setzen: Die Karte behält sonst den der letzten Kamerafahrt
         m.animateCamera(CameraUpdateFactory.newCameraPosition(org.maplibre.android.camera.CameraPosition.Builder(m.cameraPosition).target(LatLng(s.lat, s.lng)).zoom(maxOf(m.cameraPosition.zoom, 13.0)).padding(0.0, 0.0, 0.0, with(density) { bottom.toPx() }.toDouble()).build()), 450) }
     Box(modifier) { AndroidView({ view }, Modifier.fillMaxSize())
-        FilledTonalIconButton({ fit++ }, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_zoom_out_map, "Ganzen Umkreis zeigen") } }
+        FilledTonalIconButton({ fit++ }, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_zoom_out_map, tr(S.map_fit)) } }
 }
 
 /** Der dunkle Stil ist fast schwarz: Straßen, Wasser und Ortsnamen besser sichtbar machen. */

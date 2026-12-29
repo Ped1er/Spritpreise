@@ -17,6 +17,7 @@
         android:dataExtractionRules="@xml/backup"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:localeConfig="@xml/locales"
         android:usesCleartextTraffic="false"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/AppTheme">
@@ -31,11 +32,11 @@
             </intent-filter>
         </activity>
         <receiver android:name=".WidgetReceiver" android:exported="false" android:label="@string/widget_favs">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /><action android:name="android.intent.action.LOCALE_CHANGED" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget" />
         </receiver>
         <receiver android:name=".PlaceWidgetReceiver" android:exported="false" android:label="@string/widget_place">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /><action android:name="android.intent.action.LOCALE_CHANGED" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_place" />
         </receiver>
         <activity android:name=".WidgetSetup" android:exported="true" android:excludeFromRecents="true" android:taskAffinity="">

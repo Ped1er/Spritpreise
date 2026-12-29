@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
+import androidx.compose.runtime.*
 import androidx.work.*
 import de.local.spritpreise.core.*
 import de.local.spritpreise.data.*
@@ -14,11 +15,23 @@ import kotlin.random.Random
 
 class App : Application() {
     val core by lazy { Core(this) }
+    /** Texte in der gewählten Sprache; als Compose-Zustand, damit bei einem Wechsel auch Widgets neu gezeichnet werden */
+    private var strings by mutableStateOf<android.content.res.Resources?>(null); private var tags = ""
+    /** Im Hintergrund gilt für die App zeitweise die Systemsprache, daher zählt die Auswahl selbst. */
+    private fun language() { val m = getSystemService(LocaleManager::class.java); val l = m.applicationLocales.takeIf { !it.isEmpty } ?: m.systemLocales; if (l.toLanguageTags() == tags) return
+        tags = l.toLanguageTags(); strings = createConfigurationContext(android.content.res.Configuration().apply { setLocales(l) }).resources; channel() }
     override fun onCreate() {
-        super.onCreate()
+        super.onCreate(); texts = { id, a -> strings!!.let { if (a.isEmpty()) it.getString(id) else it.getString(id, *a) } }; language()
         // Durchsichtige Widgets richten ihre Schriftfarbe nach dem Hintergrundbild
         runCatching { WallpaperManager.getInstance(this).addOnColorsChangedListener({ _, _ -> if (core.data.settings.widgets == Backdrop.CLEAR) core.scope.launch { runCatching { refreshWidget(this@App) } } }, android.os.Handler(mainLooper)) }
-        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("alarm", "Preisalarme", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Meldung, wenn eine Tankstelle deinen Wunschpreis erreicht" })
+    }
+    override fun onConfigurationChanged(c: android.content.res.Configuration) { super.onConfigurationChanged(c); relabel() }
+    /** nach einem möglichen Sprachwechsel, auch beim Start eines Fensters */
+    fun relabel() { language(); val p = getSharedPreferences("sprache", MODE_PRIVATE); if (p.getString("widgets", "") == tags) return // auch wenn sie bei beendeter App gewechselt hat
+        p.edit().putString("widgets", tags).apply(); core.scope.launch { runCatching { refreshWidget(this@App) } } }
+    /** erneutes Anlegen ändert nur Name und Beschreibung */
+    private fun channel() {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("alarm", tr(S.alarms), NotificationManager.IMPORTANCE_DEFAULT).apply { description = tr(S.alarms_desc) })
     }
 }
 val Context.core get() = (applicationContext as App).core
@@ -53,5 +66,5 @@ fun notifyAlarm(ctx: Context, s: Station, a: Alarm, name: String, place: Place? 
     if (!mayNotify(ctx)) return
     val id = (place?.id ?: s.id).hashCode(); val open = PendingIntent.getActivity(ctx, id, Intent(ctx, MainActivity::class.java).setAction("station").putExtra("station", s.id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     ctx.getSystemService(NotificationManager::class.java).notify(id, Notification.Builder(ctx, "alarm").setSmallIcon(R.drawable.ic_local_gas_station)
-        .setContentTitle("${a.fuel.label} für ${euro(s.price(a.fuel)!!)} €" + if (place != null) " · ${place.name}" else "").setContentText("$name, ${s.streetLine} – dein Wunschpreis: ${euro(a.limit)} €").setContentIntent(open).setAutoCancel(true).build())
+        .setContentTitle(tr(S.note_title, a.fuel.label, euro(s.price(a.fuel)!!)) + if (place != null) " · ${place.name}" else "").setContentText(tr(S.note_text, name, s.streetLine, euro(a.limit))).setContentIntent(open).setAutoCancel(true).build())
 }

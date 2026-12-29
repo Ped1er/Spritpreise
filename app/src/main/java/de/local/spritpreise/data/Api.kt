@@ -26,8 +26,8 @@ private val ENTITIES = listOf("&quot;" to "\"", "&#39;" to "'", "&#039;" to "'",
 private fun JsonObject.text(k: String) = ENTITIES.fold(str(k)) { t, (a, b) -> t.replace(a, b) }
 
 private fun root(body: String): JsonObject {
-    val o = runCatching { json.parseToJsonElement(body) as JsonObject }.getOrNull() ?: throw ApiException("Unerwartete Antwort vom Server. Bitte später noch einmal versuchen.", code = 200)
-    if ("ok" in o && !o.bool("ok")) { val m = o.str("message"); throw ApiException(if ("key" in m.lowercase()) "Der API-Key wurde nicht akzeptiert: $m" else "Tankerkönig meldet: ${m.ifBlank { "unbekannter Fehler" }}", "key" in m.lowercase()) }
+    val o = runCatching { json.parseToJsonElement(body) as JsonObject }.getOrNull() ?: throw ApiException(tr(S.err_answer), code = 200)
+    if ("ok" in o && !o.bool("ok")) { val m = o.str("message"); throw ApiException(if ("key" in m.lowercase()) tr(S.err_key, m) else tr(S.err_says, m.ifBlank { tr(S.err_unknown) }), "key" in m.lowercase()) }
     return o
 }
 
@@ -38,14 +38,18 @@ private fun station(o: JsonObject, now: Long): Station? {
 }
 internal fun parseStations(body: String, now: Long) = (root(body)["stations"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { o -> station(o, now) } }
 
+private val FUELS = mapOf("super e5" to Fuel.E5, "super e10" to Fuel.E10, "diesel" to Fuel.DIESEL)
+/** Zeitstempel mit kurzer Zeitzone, z. B. „2026-12-29T20:32:57+01“ */
+private fun instant(t: String) = runCatching { java.time.OffsetDateTime.parse(t.replace(Regex("[+-]\\d\\d$"), "$0:00")).toInstant().toEpochMilli() }.getOrNull()
 private val DAYS = mapOf("mon" to "Mo", "tue" to "Di", "wed" to "Mi", "thu" to "Do", "fri" to "Fr", "sat" to "Sa", "sun" to "So", "hol" to "Feiertag")
 /** Umkreissuche der Version 4: Tankstellen samt Öffnungszeiten. Ohne Zeiten und geöffnet heißt rund um die Uhr (mit der Einzelabfrage verglichen, 12/2026). */
-internal fun parseSearch(body: String, now: Long): List<Pair<Station, Official?>> = ((root(body)["stations"] ?: throw ApiException("Unerwartete Antwort vom Server. Bitte später noch einmal versuchen.", code = 200)) as? JsonArray).orEmpty().mapNotNull { e ->
+internal fun parseSearch(body: String, now: Long): List<Pair<Station, Official?>> = ((root(body)["stations"] ?: throw ApiException(tr(S.err_answer), code = 200)) as? JsonArray).orEmpty().mapNotNull { e ->
     val o = e as? JsonObject ?: return@mapNotNull null; val c = o["coords"] as? JsonObject ?: return@mapNotNull null
     val fuels = (o["fuels"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }; fun price(vararg n: String) = fuels.firstOrNull { it.str("name").lowercase() in n }?.price("price")
     val open = o.bool("isOpen")
     val s = Station(o.str("id").ifBlank { return@mapNotNull null }, o.text("name"), o.text("brand"), o.text("street"), "", o.str("postalCode"), o.text("place"), c.num("lat") ?: return@mapNotNull null, c.num("lng") ?: return@mapNotNull null,
-        price("super e5"), price("super e10"), price("diesel"), open, now)
+        price("super e5"), price("super e10"), price("diesel"), open, now, fuels.mapNotNull { f -> val c = f["lastChange"] as? JsonObject ?: return@mapNotNull null; val at = instant(c.str("timestamp")) ?: return@mapNotNull null
+            val a = Math.round((c.num("amount") ?: 0.0) * 1000).toInt(); FUELS[f.str("name").lowercase()]?.takeIf { a != 0 }?.let { it to Change(a, at) } }.toMap())
     val raw = o["openingTimes"] as? JsonArray
     val times = raw.orEmpty().mapNotNull { it as? JsonObject }.flatMap { t -> val d = (t["days"] as? JsonArray).orEmpty().mapNotNull { DAYS[(it as? JsonPrimitive)?.contentOrNull] }.joinToString(", ")
         if (d.isEmpty()) emptyList() else (t["times"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { RawTime(d, it.str("open"), it.str("close")) } }
@@ -55,7 +59,7 @@ internal fun parsePrices(body: String) = (root(body)["prices"] as? JsonObject).o
     val o = v as? JsonObject ?: return@mapNotNull null; val st = o.str("status")
     id to PriceInfo(st == "open", o.price("e5"), o.price("e10"), o.price("diesel"), st == "closed") }.toMap()
 internal fun parseOfficial(body: String, now: Long): Official {
-    val s = root(body)["station"] as? JsonObject ?: throw ApiException("Zu dieser Tankstelle gibt es keine Angaben.")
+    val s = root(body)["station"] as? JsonObject ?: throw ApiException(tr(S.err_no_details))
     return Official(s.bool("wholeDay"), (s["openingTimes"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { o -> RawTime(o.str("text"), o.str("start"), o.str("end")) } },
         (s["overrides"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }, now)
 }
@@ -121,19 +125,19 @@ object Api {
             c.connectTimeout = 12_000; c.readTimeout = 15_000; c.setRequestProperty("User-Agent", "Spritpreise/1.0 (Android)")
             if (post != null) { c.requestMethod = "POST"; c.doOutput = true; c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded"); c.outputStream.use { it.write(post.toByteArray()) } }
             val code = c.responseCode
-            if (code == 429 || code == 503) throw ApiException("Der Server nimmt gerade keine Abfragen an. Bitte in einigen Minuten erneut versuchen.", code = code)
-            if (code !in 200..299) throw ApiException("Der Server antwortet mit Fehler $code.", code = code)
+            if (code == 429 || code == 503) throw ApiException(tr(S.err_busy), code = code)
+            if (code !in 200..299) throw ApiException(tr(S.err_code, code), code = code)
             c.inputStream.use { it.readBytes().decodeToString() }
         } catch (e: ApiException) { throw e } catch (e: CancellationException) { throw e } catch (e: Exception) {
             ensureActive()
-            throw ApiException(unsent = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException, message = if (e is SocketTimeoutException) "Der Server antwortet nicht. Bitte später erneut versuchen." else "Keine Verbindung. Prüfe das Internet und ob die App die Berechtigung „Netzwerk“ hat.")
+            throw ApiException(unsent = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException, message = if (e is SocketTimeoutException) tr(S.err_timeout) else tr(S.err_offline))
         } finally { h.cancel() }
     }
 
     lateinit var gate: RateGate
     /** Jede Tankerkönig-Abfrage läuft hier durch und wird gezählt; ist das Limit von [rate] erreicht: [ApiException] mit [ApiException.wait] */
     private suspend fun tk(rate: Rate, url: String, post: String? = null): String {
-        val start = SystemClock.elapsedRealtime(); val wait = gate.take(start, rate); if (wait > 0) throw ApiException("Abfragelimit erreicht. Wieder möglich in ${(wait + 999) / 1000} s.", wait = wait)
+        val start = SystemClock.elapsedRealtime(); val wait = gate.take(start, rate); if (wait > 0) throw ApiException(tr(S.err_limit, (wait + 999) / 1000), wait = wait)
         var sent = true
         try { return call(url, post) } catch (e: ApiException) { sent = !e.unsent; throw e }
         finally { if (sent) gate.done(start, SystemClock.elapsedRealtime()) else gate.free(start) }

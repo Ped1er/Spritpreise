@@ -5,8 +5,56 @@ import de.local.spritpreise.data.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.*
+import javax.xml.parsers.DocumentBuilderFactory
+
+/** Texte einer Sprachdatei ohne Android, Nummer aus der erzeugten Klasse R */
+private fun strings(dir: String): Map<String, String> = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(java.io.File("src/main/res/$dir/strings.xml")).getElementsByTagName("string").let { l -> (0 until l.length).associate { i -> l.item(i).let { it.attributes.getNamedItem("name").nodeValue to it.textContent.removeSurrounding("\"").replace("\\'", "'").replace("\\n", "\n") } } }
+private val IDS = R.string::class.java.fields.associate { it.getInt(null) to it.name }
+private fun use(dir: String) { val m = strings(dir); texts = { id, a -> m.getValue(IDS.getValue(id)).let { if (a.isEmpty()) it else String.format(it, *a) } } }
 
 class CoreTest {
+    @org.junit.Before fun deutsch() = use("values-de")
+
+    @Test fun sprachen() {
+        val de = strings("values-de"); val en = strings("values"); assertEquals(de.keys, en.keys)
+        val arg = Regex("%[0-9][$]s"); fun args(t: String) = arg.findAll(t).map { it.value }.toSet()
+        de.forEach { (k, v) -> assertEquals(k, args(v), args(en.getValue(k))); assertTrue(k, v.isNotBlank() && en.getValue(k).isNotBlank()) }
+        val s = Station("a", "", lat = 0.0, lng = 0.0, isOpen = true, at = 1_000_000); val o = off(Triple("Mo-Fr", "06:00:00", "22:00:00")); fun l(t: String) = openInfo(s.copy(at = 0), null, o, dt(t), HOUR).text
+        val filter = Settings(brands = setOf(s.brandKey)); assertEquals("Freie Tankstelle", s.title); assertEquals("Geschlossen · öffnet morgen 06:00", l("2026-12-29T23:00")); assertEquals("1,8 ct", cents(18)); assertEquals("Mo–Fr", o.week()!!.grouped()[0].first)
+        use("values"); assertEquals("Independent station", s.title); assertEquals(1, arrange(listOf(Entry(s, 1.0, true)), filter).size); assertEquals("Closed · opens tomorrow 06:00", l("2026-12-29T23:00")); assertEquals("Open until 22:00", l("2026-12-29T12:00")); assertEquals("1.8 ct", cents(18)); assertEquals("Mon–Fri", o.week()!!.grouped()[0].first)
+        // Angaben der Betreiber bleiben auch auf Englisch lesbar
+        assertEquals("Temporarily closed", openInfo(s, null, Official(overrides = listOf("13.04.2017, 15:00:00 - 13.11.2027, 15:00:00: geschlossen")), dt("2026-12-29T12:00"), 0).text)
+    }
+    @Test fun letzteAenderung() {
+        fun j(t: String, a: String) = """{"stations":[{"id":"a","coords":{"lat":51.0,"lng":13.7},"isOpen":true,"fuels":[{"name":"Super E10","price":1.769,"lastChange":{"amount":$a,"timestamp":"$t"}},{"name":"Diesel","price":1.9}]}]}"""
+        val s = parseSearch(j("2026-12-29T20:32:57+01", "-0.01"), 5).single().first; val at = Instant.parse("2026-12-29T19:32:57Z").toEpochMilli()
+        assertEquals(mapOf(Fuel.E10 to Change(-10, at)), s.changes); assertEquals("vor 25 min um 1 ct gesenkt", s.changes[Fuel.E10]!!.text(at + 25 * 60_000)); assertEquals("vor 2 Std. um 1,5 ct erhöht", Change(15, at).text(at + 2 * HOUR)); assertEquals("vor 3 Tagen um 1 ct gesenkt", Change(-10, at).text(at + 3 * DAY)); assertEquals("vor 1 min um 1 ct gesenkt", Change(-10, at).text(at - 5))
+        assertEquals(at, parseSearch(j("2026-12-29T20:32:57+01:00", "0.02"), 5).single().first.changes[Fuel.E10]!!.at)
+        listOf(j("kaputt", "-0.01"), j("2026-12-29T20:32:57+01", "0"), j("2026-12-29T20:32:57+01", "null")).forEach { assertTrue(parseSearch(it, 5).single().first.changes.isEmpty()) }
+        // Neuer Preis ohne Angabe zur Änderung: die alte Angabe passt nicht mehr
+        assertEquals(s.changes, s.priced(null, 1769, 1800).changes); assertTrue(s.priced(null, 1759, 1900).changes.isEmpty())
+    }
+    @Test fun ersparnis() {
+        assertEquals(2.0, saving(1700, 1750, 40), .0001); assertEquals("2,00 € günstiger als der Durchschnitt hier (bei 40 l)", savingText(1700, 1750, 40)); assertEquals("0,40 € teurer als der Durchschnitt hier (bei 40 l)", savingText(1760, 1750, 40)); assertEquals("So teuer wie der Durchschnitt hier", savingText(1750, 1750, 40))
+    }
+    @Test fun fahrzeuge() {
+        val a = Vehicle("a", "A", Fuel.DIESEL, 55, 5.5); val b = Vehicle("b", "B", Fuel.E5, 40, 8.0); val d = AppData(vehicles = listOf(a, b), vehicle = "b", settings = Settings(fuel = Fuel.E10, liters = 30, consumption = 7.0))
+        assertNull(d.car); assertEquals(Fuel.E10, d.fuel); assertEquals(30, d.liters)
+        val on = d.copy(settings = d.settings.copy(vehicles = true)); assertEquals(listOf(Fuel.E5, 40, 8.0), listOf(on.fuel, on.liters, on.per100)); assertEquals("a", on.copy(vehicle = "weg").car!!.id); assertEquals(Fuel.E10, on.copy(vehicles = emptyList()).fuel)
+    }
+    @Test fun verbrauch() {
+        val v = Vehicle("a", "A", consumption = 7.0, auto = true); assertEquals(7.0, v.per100, .0); assertNull(v.problem(100_000, null)) // Startpunkt braucht keine Liter
+        val s = v.copy(fills = listOf(Fill(0, 100_000, 0.0))); assertNull(s.measured); assertEquals(7.0, s.per100, .0)
+        assertNotNull(s.problem(100_000, 40.0)); assertNotNull(s.problem(100_500, null)); assertNotNull(s.problem(100_500, 0.0)); assertNotNull(s.problem(200_000, 4123.0)); assertNull(s.problem(100_500, 30.0)); assertNull(s.doubt(100_500, 30.0))
+        // Teilbetankung: Nachfrage statt Ablehnung, über mehrere Füllungen stimmt der Schnitt wieder
+        assertNull(s.problem(100_010, 35.0)); assertNotNull(s.doubt(100_010, 35.0)); assertNotNull(s.doubt(100_600, 5.0))
+        assertNull(s.copy(fills = s.fills + Fill(1, 100_010, 35.0)).measured); assertEquals(7.5, s.copy(fills = s.fills + Fill(1, 100_590, 10.0) + Fill(2, 100_600, 35.0)).measured!!, .0001)
+        val t = s.copy(fills = s.fills + Fill(1, 100_500, 30.0) + Fill(2, 101_000, 40.0)); assertEquals(7.0, t.measured!!, .0001); assertEquals(7.0, t.copy(auto = false, consumption = 7.0).per100, .0)
+        // Nur die letzten zehn Tankfüllungen zählen
+        val l = List(20) { Fill(it.toLong(), 100_000 + it * 500, if (it < 10) 60.0 else 30.0) }; assertEquals(6.0, v.copy(fills = l).measured!!, .0001)
+        assertEquals(41.23, number("41,23")!!, .0); assertEquals(41.23, number(" 41.23")!!, .0); listOf("", ",", "1,2,3", "NaN", "1e999").forEach { assertNull(it, number(it)) }
+    }
+
     private fun off(vararg t: Triple<String, String, String>) = Official(times = t.map { RawTime(it.first, it.second, it.third) })
     private fun dt(s: String) = LocalDateTime.parse(s)
 
