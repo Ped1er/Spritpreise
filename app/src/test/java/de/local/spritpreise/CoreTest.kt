@@ -35,7 +35,7 @@ class CoreTest {
         assertEquals(s.changes, s.priced(null, 1769, 1800).changes); assertTrue(s.priced(null, 1759, 1900).changes.isEmpty())
     }
     @Test fun ersparnis() {
-        assertEquals(2.0, saving(1700, 1750, 40), .0001); assertEquals("2,00 € günstiger als der Durchschnitt hier (bei 40 l)", savingText(1700, 1750, 40)); assertEquals("0,40 € teurer als der Durchschnitt hier (bei 40 l)", savingText(1760, 1750, 40)); assertEquals("So teuer wie der Durchschnitt hier", savingText(1750, 1750, 40))
+        assertEquals(2.0, saving(1700, 1750, 40), .0001); assertEquals("2,00 € günstiger als der Durchschnitt hier (bei 40\u00a0l)", savingText(1700, 1750, 40)); assertEquals("0,40 € teurer als der Durchschnitt hier (bei 40\u00a0l)", savingText(1760, 1750, 40)); assertEquals("So teuer wie der Durchschnitt hier", savingText(1750, 1750, 40))
     }
     @Test fun fahrzeuge() {
         val a = Vehicle("a", "A", Fuel.DIESEL, 55, 5.5); val b = Vehicle("b", "B", Fuel.E5, 40, 8.0); val d = AppData(vehicles = listOf(a, b), vehicle = "b", settings = Settings(fuel = Fuel.E10, liters = 30, consumption = 7.0))
@@ -136,6 +136,28 @@ class CoreTest {
         var a = Alarm(Fuel.E5, 1700); fun step(p: Int?): Boolean { val (n, hit) = a.check(p); a = n; return hit }
         assertEquals(listOf(false, true, false, false, false, true), listOf(1750, 1700, 1690, null, 1710, 1699).map(::step))
     }
+    @Test fun stufenBeiGleichenPreisen() {
+        fun f(vararg p: Int) = p.toList().let { l -> l.map { level(it, l) } }
+        assertEquals(listOf(0, 1, 1, 1), f(1699, 1749, 1749, 1749)); assertEquals(listOf(0) + List(9) { 1 }, f(1699, *IntArray(9) { 1759 })); assertEquals(listOf(0, 1), f(1700, 1900)); assertEquals(listOf(0, 0, 2), f(1700, 1700, 1800)); assertEquals(listOf(0, 0), f(1700, 1705))
+    }
+    @Test fun eingaben() {
+        assertEquals(45.5, number("45,5")!!, .0); assertEquals(45.5, number("٤٥٫٥")!!, .0); assertNull(number("4,5,5")); assertNull(number(""))
+        assertEquals(45123, odometer("45123")); assertEquals(45123, odometer("45123,4")); assertEquals(45123, odometer("45.123")); assertEquals(1045123, odometer("1.045.123")); assertEquals(123456, odometer("123.456,7")); assertEquals(123456, odometer("123.456,")); assertNull(odometer("451230000")); assertNull(odometer(",")); assertNull(odometer("99999999999"))
+    }
+    @Test fun tageNamen() {
+        assertEquals(setOf(5, 6, 0), parseDays("Sa-Mo")); assertEquals((0..4).toSet(), parseDays("Mo.-Fr.")); assertEquals(setOf(5, 7), parseDays("Sonnabend und Feiertage")); assertEquals(setOf(0), parseDays("montags"))
+        assertNull(parseDays("Mo-Fr Sommerzeit")); assertNull(parseDays("Sonderzeiten")); assertEquals(setOf(0, 1, 2, 3, 4, 5, 6), parseDays("täglich (außer Feiertag)"))
+    }
+    @Test fun mehrereAusnahmen() {
+        val now = LocalDateTime.of(2026, 12, 10, 12, 0); val ms = now.atZone(BERLIN).toInstant().toEpochMilli(); val s = Station("a", "a", lat = 0.0, lng = 0.0, isOpen = true, at = ms); val zu = "01.12.2026, 00:00:00 - 31.12.2026, 23:59:59: geschlossen"
+        listOf(listOf("Hinweis", zu), listOf(zu, "Hinweis")).forEach { assertFalse(openInfo(s, null, Official(overrides = it, at = ms), now, ms).open) }
+    }
+    @Test fun monatsbalken() {
+        val v = Vehicle("v", "v"); fun f(y: Int, m: Int, km: Int, c: Int?) = Fill(java.time.LocalDate.of(y, m, 5).atTime(12, 0).atZone(BERLIN).toInstant().toEpochMilli(), km, 30.0, c)
+        val l = de.local.spritpreise.ui.lastMonths(v.copy(fills = listOf(f(2026, 3, 1000, 100), f(2026, 11, 2000, 5000), f(2027, 1, 3000, 6000))).months())
+        assertEquals(listOf(8, 9, 10, 11, 12, 1), l.map { it.first.monthValue }); assertEquals(listOf(0L, 0L, 0L, 5000L, 0L, 6000L), l.map { it.second })
+        assertEquals(1, de.local.spritpreise.ui.lastMonths(v.copy(fills = listOf(f(2026, 3, 1000, null))).months()).size)
+    }
     @Test fun stufen() { val p = listOf(1700, 1750, 1800); assertEquals(listOf(0, 1, 2), p.map { level(it, p) }); assertEquals(0, level(1700, listOf(1700))) }
     @Test fun antworten() {
         val s = parseStations("""{"ok":true,"stations":[{"id":"x","name":"N","brand":null,"street":"Str. ","place":"Dresden","lat":51.0,"lng":13.7,"dist":1,"diesel":2.069,"e5":null,"e10":false,"isOpen":true,"houseNumber":" ","postCode":1069}]}""", 5).single()
@@ -205,7 +227,7 @@ class CoreTest {
         // 35 km auseinander: Vom ersten Ort aus nicht erreichbar, mit verschobenem Mittelpunkt schon
         val a = ort("a", 51.0, 10.0); val b = ort("b", 51.0, 10.5); val s = plan(listOf(a, b), emptyList()).single()
         assertEquals(setOf("a", "b"), s.places); assertEquals(10.25, s.lng, .02); assertTrue(s.radius!! in 22.0..23.5)
-        plan(listOf(a), emptyList()).single().let { assertEquals(5.0, it.radius!!, .001); assertEquals(51.0, it.lat, .0) } // allein: genau der eigene Umkreis
+        plan(listOf(a), emptyList()).single().let { assertEquals(5.1, it.radius!!, .001); assertEquals(51.0, it.lat, .0) } // allein: der eigene Umkreis mit Reserve für die gerundete Mitte
         val far = ort("c", 53.0, 10.0); assertEquals(listOf(setOf("c"), setOf("a", "b")), plan(listOf(far, a, b), emptyList()).map { it.places }) // gewählter Ort zuerst
         assertEquals(listOf(setOf("a"), setOf("b")), plan(listOf(ort("a", 51.0, 10.0, 25), b), emptyList()).map { it.places })
         // Bis zehn Favoriten: eine Preisabfrage, außer ein Ort kommt gleich mit; darüber ein Kreis, wenn er mehr schafft

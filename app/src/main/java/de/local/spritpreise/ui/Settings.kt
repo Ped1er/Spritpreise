@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.*
 import androidx.compose.animation.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,7 +37,7 @@ private const val SIGNUP = "https://onboarding.tankerkoenig.de"
 }
 
 @Composable fun Welcome(core: Core) { val ctx = LocalContext.current; val cs = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(side(24.dp, false, 480.dp), 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(24.dp)); Surface(Modifier.size(128.dp), MaterialShapes.Cookie9Sided.toShape(), cs.primaryContainer) { Box(contentAlignment = Alignment.Center) { Ic(R.ic_local_gas_station, null, Modifier.size(56.dp)) } }
         Text("Spritpreise", Modifier.padding(top = 24.dp).semantics { heading() }, style = MaterialTheme.typography.displaySmallEmphasized)
         Text(tr(S.welcome), Modifier.padding(vertical = 12.dp), cs.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -62,14 +63,14 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     fun say(t: String) { scope.launch { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(t) } }
     AnimatedContent(nav.page, transitionSpec = { val dir = if (targetState != null) 1 else -1
         (fadeIn(motion.defaultEffectsSpec()) + slideInHorizontally(motion.defaultSpatialSpec()) { dir * it / 8 }) togetherWith fadeOut(motion.fastEffectsSpec()) using null }, label = "seite") { page -> saved.SaveableStateProvider(page?.name ?: "") {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding().verticalScroll(rememberScrollState()).padding(16.dp, 12.dp, 16.dp, 24.dp), Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = side(16.dp)).padding(top = 12.dp, bottom = 24.dp), Arrangement.spacedBy(2.dp)) {
             if (page == null) { Text(tr(S.settings), Modifier.padding(start = 4.dp, bottom = 16.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized)
-                Page.entries.forEachIndexed { i, p -> Segment(i, Page.entries.size, onClick = { nav.page = p }) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(p.icon, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(16.dp))
+                Page.entries.forEachIndexed { i, p -> Segment(i, Page.entries.size, onClick = { nav.page = p }) { Row(verticalAlignment = Alignment.CenterVertically) { Surface(Modifier.size(40.dp), CircleShape, MaterialTheme.colorScheme.secondaryContainer) { Box(contentAlignment = Alignment.Center) { Ic(p.icon, null, Modifier.size(22.dp)) } }; Spacer(Modifier.width(16.dp))
                     Column { Text(tr(p.title), style = MaterialTheme.typography.titleMedium); Sub(if (p == Page.CARS) (core.data.car?.let { "${it.name} · " } ?: "") + "${core.data.fuel.label} · ${tr(S.per_100, num(core.data.per100))}" else tr(p.text)) } } } }
             } else { Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) { IconButton({ nav.page = null }, modifier = Modifier.offset(x = (-8).dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_arrow_back, tr(S.back)) }; Text(tr(page.title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized) }
                 when (page) { Page.PRICES -> PricesPage(core, nav); Page.ALARMS -> AlarmsPage(core); Page.CARS -> CarsPage(core); Page.LOOK -> LookPage(core); Page.WIDGETS -> WidgetsPage(core); Page.DATA -> DataPage(core, ::say) } }
         } } }
-    if (nav.keyEdit) ModalBottomSheet({ nav.keyEdit = false }, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp)) { Text(tr(S.key_edit), Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized); KeyField(core) { nav.keyEdit = false; say(tr(S.key_saved)) }; TextButton({ open(ctx, SIGNUP) }, Modifier.fillMaxWidth()) { Text(tr(S.key_get)) } } }
+    if (nav.keyEdit) ModalBottomSheet({ nav.keyEdit = false }, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp)) { Text(tr(S.key_edit), Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized); KeyField(core) { nav.keyEdit = false; say(tr(S.key_saved)) }; TextButton({ open(ctx, SIGNUP) }, Modifier.fillMaxWidth()) { Text(tr(S.key_get)) } } }
 }
 
 @Composable private fun PricesPage(core: Core, nav: Nav) { val set = core.data.settings; val cs = MaterialTheme.colorScheme
@@ -79,11 +80,15 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     Segment(3, 4) { Text(tr(S.bg)); Sub(tr(S.bg_text), Modifier.padding(bottom = 8.dp)); Choice(listOf(0, 1, 2, 4), set.background, { if (it == 0) tr(S.off) else tr(S.n_h, it) }, Modifier.fillMaxWidth(), tr(S.bg)) { h -> core.settings { it.copy(background = h) } } }
 }
 
-@Composable private fun AlarmsPage(core: Core) { val set = core.data.settings; var pick by rememberSaveable { mutableIntStateOf(0) } // Ruhezeit: 1 = Beginn, 2 = Ende
+@Composable private fun AlarmsPage(core: Core) { val set = core.data.settings; var pick by rememberSaveable { mutableIntStateOf(0) }; OnOpened { pick = 0 } // Ruhezeit: 1 = Beginn, 2 = Ende
     if (core.data.alarms.isNotEmpty() || core.data.placeAlarms.isNotEmpty()) MuteCard(Modifier.padding(bottom = 8.dp))
     Toggle(0, 1, tr(S.quiet), tr(S.quiet_text), set.quiet, { if (set.quiet) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) { val a = tr(S.quiet_from, clock(set.quietFrom)); val b = tr(S.quiet_to, clock(set.quietTo))
         OutlinedButton({ pick = 1 }, Modifier.semantics { contentDescription = a }) { Text(clock(set.quietFrom)) }; Text(tr(S.until), Modifier.padding(horizontal = 12.dp)); OutlinedButton({ pick = 2 }, Modifier.semantics { contentDescription = b }) { Text(clock(set.quietTo)) } } }) { on -> core.settings { it.copy(quiet = on) } }
     Hint(tr(S.alarms_how, tr(S.page_prices)))
+    // Viele Hersteller bremsen Apps im Hintergrund stärker als Android selbst
+    val ctx = LocalContext.current; fun free() = ctx.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+    var free by remember { mutableStateOf(free()) }; androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { free = free(); onPauseOrDispose { } }
+    if (!free) Segment(0, 1, onClick = { try { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: android.content.ActivityNotFoundException) { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}"))) } }) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.battery)); Sub(tr(S.battery_text)) }; Ic(R.ic_open_in_new, null, Modifier.padding(start = 12.dp).size(20.dp)) } }
     if (pick > 0) { val v = if (pick == 1) set.quietFrom else set.quietTo; val st = rememberTimePickerState(v / 60, v % 60, true)
         AlertDialog({ pick = 0 }, { TextButton({ val m = st.hour * 60 + st.minute; core.settings { if (pick == 1) it.copy(quietFrom = m) else it.copy(quietTo = m) }; pick = 0 }) { Text(tr(S.apply)) } }, dismissButton = { TextButton({ pick = 0 }) { Text(tr(S.cancel)) } }, title = { Text(tr(if (pick == 1) S.quiet_from_q else S.quiet_to_q)) }, text = { Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) { TimePicker(st) } }) }
 }
@@ -91,11 +96,11 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 @Composable private fun Tank(liters: Int, set: (Int) -> Unit) = Stepper(tr(S.tank), tr(S.liters_n, liters), { set((liters - 5).coerceAtLeast(5)) }) { set((liters + 5).coerceAtMost(200)) }
 @Composable private fun Use(per100: Double, set: (Double) -> Unit) { val v = Math.round(per100 * 10); Stepper(tr(S.use), tr(S.per_100, num(per100)), { set(((v - 1) / 10.0).coerceAtLeast(2.0)) }) { set(((v + 1) / 10.0).coerceAtMost(30.0)) } }
 
-@Composable private fun CarsPage(core: Core) { val d = core.data; val set = d.settings; val cs = MaterialTheme.colorScheme; var edit by rememberSaveable { mutableStateOf<String?>(null) }
+@Composable private fun CarsPage(core: Core) { val d = core.data; val set = d.settings; val cs = MaterialTheme.colorScheme; var edit by rememberSaveable { mutableStateOf<String?>(null) }; OnOpened { edit = null }
     val n0 = if (set.vehicles) 2 else 1; Toggle(0, n0, tr(S.cars), tr(if (set.vehicles) S.cars_on else S.cars_off), set.vehicles) { core.useVehicles(it) }
     if (set.vehicles) Toggle(1, 2, tr(S.book), tr(S.book_text), set.carTab) { on -> core.settings { it.copy(carTab = on) } }
     if (!set.vehicles) { Section(tr(S.values))
-        Segment(0, 3) { Text(tr(S.fuel_mine)); Sub(tr(S.fuel_mine_text), Modifier.padding(bottom = 8.dp)); Choice(Fuel.entries, set.fuel, { it.label }, Modifier.fillMaxWidth(), tr(S.fuel_mine)) { core.standard(it) } }
+        Segment(0, 3) { Text(tr(S.fuel_mine)); Sub(tr(S.fuel_mine_text), Modifier.padding(bottom = 8.dp)); Choice(Fuel.entries, set.fuel, { it.label }, Modifier.fillMaxWidth(), tr(S.fuel_mine), { it.short }) { core.standard(it) } }
         Segment(1, 3) { Tank(set.liters) { l -> core.settings { it.copy(liters = l) } } }
         Segment(2, 3) { Use(set.consumption) { u -> core.settings { it.copy(consumption = u) } } }
     } else { Section(tr(S.cars_mine)); val n = d.vehicles.size + 1
@@ -114,7 +119,7 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), Arrangement.spacedBy(2.dp)) {
         Text(tr(S.car), Modifier.padding(start = 8.dp, bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized)
         OutlinedTextField(name, { name = it.take(30); if (name.isNotBlank()) change { c -> c.copy(name = name.trim()) } }, Modifier.fillMaxWidth().padding(bottom = 12.dp), label = { Text(tr(S.name)) }, isError = name.isBlank(), singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words))
-        Segment(0, 3, color = high) { Text(tr(S.fuel), Modifier.padding(bottom = 8.dp)); Choice(Fuel.entries, v.fuel, { it.label }, Modifier.fillMaxWidth(), tr(S.fuel)) { f -> change { it.copy(fuel = f) } } }
+        Segment(0, 3, color = high) { Text(tr(S.fuel), Modifier.padding(bottom = 8.dp)); Choice(Fuel.entries, v.fuel, { it.label }, Modifier.fillMaxWidth(), tr(S.fuel), { it.short }) { f -> change { it.copy(fuel = f) } } }
         Segment(1, 3, color = high) { Tank(v.liters) { l -> change { it.copy(liters = l) } } }
         Segment(2, 3, color = high) { Text(tr(S.use), Modifier.padding(bottom = 8.dp)); Choice(listOf(false, true), v.auto, { tr(if (it) S.use_auto else S.use_manual) }, Modifier.fillMaxWidth(), tr(S.use)) { a -> change { it.copy(auto = a) } }
             Spacer(Modifier.height(12.dp)); if (!v.auto) Use(v.consumption) { u -> change { it.copy(consumption = u) } } else Fills(core, v) }
@@ -133,10 +138,10 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     v.fills.firstOrNull { it.km == edit }?.let { FillDialog(core, v, it) { edit = null } }
 }
 
-@Composable private fun LookPage(core: Core) { val set = core.data.settings; val ctx = LocalContext.current; val man = remember { ctx.getSystemService(android.app.LocaleManager::class.java) }
-    // Die Sprache verwaltet Android selbst, sie steht auch in den Systemeinstellungen der App
-    val lang = man.applicationLocales.let { if (it.isEmpty) "" else it[0].language }
-    Segment(0, 4) { Text(tr(S.language)); Sub(tr(S.language_text), Modifier.padding(bottom = 8.dp)); Choice(listOf("", "de", "en"), lang, { when (it) { "de" -> "Deutsch"; "en" -> "English"; else -> tr(S.system) } }, Modifier.fillMaxWidth(), tr(S.language)) { man.applicationLocales = if (it.isEmpty()) android.os.LocaleList.getEmptyLocaleList() else android.os.LocaleList.forLanguageTags(it) } }
+@Composable private fun LookPage(core: Core) { val set = core.data.settings; val ctx = LocalContext.current; val act = androidx.activity.compose.LocalActivity.current
+    // Ab Android 13 steht die Sprache auch in den Systemeinstellungen der App
+    val lang = de.local.spritpreise.Language.chosen(ctx)
+    Segment(0, 4) { Text(tr(S.language)); Sub(tr(S.language_text), Modifier.padding(bottom = 8.dp)); Choice(listOf("", "de", "en"), lang, { when (it) { "de" -> "Deutsch"; "en" -> "English"; else -> tr(S.system) } }, Modifier.fillMaxWidth(), tr(S.language)) { t -> if (t != lang) act?.let { de.local.spritpreise.Language.choose(it, t) } } }
     Segment(1, 4) { Text(tr(S.theme), Modifier.padding(bottom = 8.dp)); Choice(ThemeMode.entries, set.theme, { it.label }, Modifier.fillMaxWidth(), tr(S.theme)) { m -> core.settings { it.copy(theme = m) } } }
     Segment(2, 4) { Text(tr(S.start_tab)); Sub(tr(S.start_tab_text), Modifier.padding(bottom = 8.dp)); Choice(if (core.data.carTab) listOf(0, 1, 3) else listOf(0, 1), core.data.home, { tr(when (it) { 0 -> S.places; 1 -> S.widget_favs; else -> S.car }) }, Modifier.fillMaxWidth(), tr(S.start_tab)) { t -> core.settings { it.copy(start = t) } } }
     Toggle(3, 4, tr(S.map), tr(S.map_text), set.showMap) { on -> core.settings { it.copy(showMap = on) } }
@@ -152,14 +157,14 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     Hint(tr(S.widgets_how))
 }
 
-@Composable private fun DataPage(core: Core, say: (String) -> Unit) { val ctx = LocalContext.current; val scope = rememberCoroutineScope(); var pending by remember { mutableStateOf<String?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { u -> if (u != null) scope.launch { say(try { val t = core.backup(); withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(u, "wt")!!.use { it.write(t.toByteArray()) } }; tr(S.backup_saved) } catch (e: Exception) { tr(S.backup_failed, "${e.message}") }) } }
-    val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) scope.launch { try { pending = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(u)!!.use { it.readBytes().decodeToString() } } } catch (e: Exception) { say(tr(S.file_failed, "${e.message}")) } } }
+@Composable private fun DataPage(core: Core, say: (String) -> Unit) { val ctx = LocalContext.current; val scope = rememberCoroutineScope(); var pending by rememberSaveable { mutableStateOf<String?>(null) }; OnOpened { pending = null }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { u -> if (u != null) scope.launch { say(try { val t = core.backup(); withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(u, "wt")!!.use { it.write(t.toByteArray()) } }; tr(S.backup_saved) } catch (e: Exception) { tr(S.backup_failed, e.message ?: tr(S.err_unknown)) }) } }
+    val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) pending = u.toString() }
     Section(tr(S.backup))
     Segment(0, 2, onClick = { save.launch("Spritpreise-${tr(S.backup)}-${LocalDate.now()}.json") }) { Text(tr(S.backup_save)); Sub(tr(S.backup_text)) }
     Segment(1, 2, onClick = { load.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text(tr(S.backup_load)) }
     Section(tr(S.about))
     Segment(0, 1) { Text("Spritpreise " + remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }, style = MaterialTheme.typography.titleMedium); Sub(tr(S.about_text), Modifier.padding(vertical = 8.dp))
         listOf(S.about_prices to "https://creativecommons.tankerkoenig.de", S.about_map to "https://openfreemap.org", S.about_data to "https://www.openstreetmap.org/copyright").forEach { (t, u) -> TextButton({ open(ctx, u) }, contentPadding = PaddingValues(0.dp)) { Text(tr(t)) } } }
-    pending?.let { t -> Confirm(tr(S.backup_q), tr(S.backup_q_text), tr(S.replace), { pending = null }) { scope.launch { say(try { core.restore(t); tr(S.backup_loaded) } catch (e: ApiException) { e.message!! }) } } }
+    pending?.let { t -> Confirm(tr(S.backup_q), tr(S.backup_q_text), tr(S.replace), { pending = null }) { scope.launch { say(try { core.restore(withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(android.net.Uri.parse(t))!!.use { it.text() } } ?: throw ApiException(tr(S.err_backup))); tr(S.backup_loaded) } catch (e: ApiException) { e.message!! } catch (e: CancellationException) { throw e } catch (e: Exception) { tr(S.file_failed, e.message ?: tr(S.err_unknown)) }) } } }
 }

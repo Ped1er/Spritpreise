@@ -12,5 +12,8 @@ val loc: Locale get() = if (tr(S.lang) == "de") Locale.GERMANY else Locale.UK
 /** Dezimalzeichen */
 val point: Char get() = if (tr(S.lang) == "de") ',' else '.'
 fun num(d: Double, digits: Int = 1) = "%.${digits}f".format(loc, d)
-/** Eingabe mit Komma oder Punkt */
-fun number(t: String): Double? = t.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
+/** Eingabe mit Komma oder Punkt, auch mit arabischen und anderen Ziffern */
+fun number(t: String): Double? = t.trim().map { c -> if (c in ",٫") '.' else if (c.isDigit()) '0' + Character.digit(c, 10) else c }.joinToString("").toDoubleOrNull()?.takeIf { it.isFinite() }
+private val GROUPED = Regex("""(\d{1,3}(?:[.,]\d{3})+)(?:[.,]\d*)?""")
+/** Kilometerstand: Tausenderpunkte zählen nicht, Nachkommastellen fallen weg; null, wenn unbrauchbar oder zu groß */
+fun odometer(t: String): Int? = (GROUPED.matchEntire(t)?.groupValues?.get(1)?.filter(Char::isDigit) ?: t.takeWhile(Char::isDigit)).toIntOrNull()?.takeIf { it <= 9_999_999 }

@@ -1,5 +1,37 @@
 # Änderungen
 
+## 1.7 (29.12.2026)
+
+**Läuft jetzt auf fast allen Handys**
+
+- Ab Android 8.0 statt erst ab Android 15, in einer gemeinsamen APK für ältere und neue Handys
+- Querformat, Tablets und Faltgeräte: Navigation links, Karte und Liste nebeneinander
+- Sehr große Schrift: Preise und Beschriftungen bleiben lesbar
+- Hinweis bei den Preisalarmen, wenn der Akkuschutz des Handys die App im Hintergrund bremst
+
+**Überarbeitetes Design**
+
+- Das beste Angebot steht hervorgehoben oben, mit Ersparnis und Route-Knopf
+- Sortierung, „Geöffnet“, Umkreis, Preisalarm und Marken liegen als antippbare Chips über der Liste
+- Favoriten: Preise in den Farben günstig, mittel und teuer, Abstand zum günstigsten und Route-Knopf
+- Tankbuch: Kennzahlen als Kacheln und die Kosten der letzten Monate als Diagramm
+- Die gewählte Tankstelle behält auf der Karte ihre Preisfarbe
+- Ruhigere Einstellungen, bessere Kontraste im dunklen Design
+
+**Behobene Fehler**
+
+- Schlug das Laden der Favoriten fehl, fehlte die Meldung, und die Hintergrundabfrage versuchte es nicht erneut
+- Hatten viele Tankstellen denselben Höchstpreis, erschienen sie grün
+- Beim Drehen sprang die Liste an den Anfang, und Eingaben in einigen Dialogen gingen verloren
+- Nach einem langen Wisch holte ein Tipp auf eine Tankstelle die Karte nicht hervor
+- Eine Meldung oder ein Widget öffnete die Tankstelle hinter einem noch offenen Fenster
+- Tankstellen ganz am Rand des Umkreises konnten fehlen
+- Widgets übernehmen geänderte Öffnungszeiten und einzeln aktualisierte Preise sofort
+- Hinweis, wenn sich Daten nicht speichern oder lesen lassen
+- Vorübergehend geschlossene Tankstellen werden auch bei mehreren Ausnahmen erkannt
+- Der Preisalarm sagt schon beim Anlegen, wenn Benachrichtigungen gesperrt sind
+- Viele genauere Texte und bessere Ansagen für Vorlesehilfen
+
 ## 1.6 (29.12.2026)
 
 - Tankbuch je Fahrzeug in einem eigenen Tab: Kilometerstand, Liter, Betrag und Datum eintragen, nachtragen, ändern und löschen. „Neu beginnen“ entfällt dafür, bisherige Einträge bleiben erhalten.

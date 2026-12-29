@@ -1,0 +1,8 @@
+<!-- bis Android 11: API-Key und Kartencache nie in Systemsicherungen -->
+<full-backup-content>
+  <exclude domain="sharedpref" path="zugang.xml"/>
+  <exclude domain="file" path="mbgl-offline.db"/>
+  <exclude domain="file" path="mbgl-offline.db-journal"/>
+  <exclude domain="file" path="mbgl-offline.db-wal"/>
+  <exclude domain="file" path="mbgl-offline.db-shm"/>
+</full-backup-content>

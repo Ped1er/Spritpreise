@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,7 +39,7 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
     if (s == null) { LaunchedEffect(Unit) { nav.detail = null }; return }
     val now = ticking(30_000); val own = core.data.hours[id]; val off = core.official[id]; val info = openInfo(s, own, off, LocalDateTime.now(BERLIN), now)
     var fuel by rememberSaveable { mutableStateOf(core.fuel) }; var load by remember { mutableStateOf(Load()) }; var menu by remember { mutableStateOf(false) }
-    var edit by rememberSaveable { mutableStateOf(false) }; var alarm by rememberSaveable { mutableStateOf(false) }; var report by remember { mutableStateOf(false) }; var rename by rememberSaveable { mutableStateOf(false) }; var web by rememberSaveable { mutableStateOf(false) }; val name = core.data.name(s)
+    var edit by rememberSaveable { mutableStateOf(false) }; var alarm by rememberSaveable { mutableStateOf(false) }; var report by rememberSaveable { mutableStateOf(false) }; var rename by rememberSaveable { mutableStateOf(false) }; var web by rememberSaveable { mutableStateOf(false) }; val name = core.data.name(s)
     val snack = nav.snack; val tb = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(); val fav = core.isFav(id)
     var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun reload(user: Boolean, force: Boolean = false) {
@@ -49,7 +50,7 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
     }
     LaunchedEffect(id) { reload(false) }
     Scaffold(Modifier.nestedScroll(tb.nestedScrollConnection), snackbarHost = { SnackbarHost(snack) }, topBar = {
-        MediumFlexibleTopAppBar({ Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, subtitle = { Text((if (name != s.title) "${s.title} · " else "") + s.address, maxLines = 2, overflow = TextOverflow.Ellipsis) }, scrollBehavior = tb,
+        MediumFlexibleTopAppBar({ Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, subtitle = { val flat by remember { derivedStateOf { tb.state.collapsedFraction > .5f } }; Text((if (name != s.title) "${s.title} · " else "") + s.address, maxLines = if (flat) 1 else 2, overflow = TextOverflow.Ellipsis) }, scrollBehavior = tb,
             navigationIcon = { IconButton({ nav.detail = null }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_arrow_back, tr(S.back)) } }, actions = {
                 RefreshButton(load.busy) { reload(true) }
                 IconToggleButton(fav, { val a = core.data.alarms[id]; core.toggleFav(s); if (fav) core.scope.launch { if (snack.showSnackbar(tr(S.fav_removed), tr(S.undo), duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) { if (!core.isFav(id)) core.toggleFav(s); a?.let { core.setAlarm(s, it) } } } }) { Ic(if (fav) R.ic_star_fill else R.ic_star, if (fav) tr(S.fav_remove) else tr(S.fav_add), tint = if (fav) cs.primary else cs.onSurfaceVariant) }
@@ -63,7 +64,7 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
                     DropdownMenuItem({ Text(tr(S.report_status)) }, { menu = false; report = true }, leadingIcon = { Ic(R.ic_flag) }, enabled = !core.demo && now - s.at < FRESH)
                 } })
     }) { pad ->
-        Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(pad).padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
+        Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(pad).padding(horizontal = side(16.dp, false)).padding(bottom = 32.dp)) {
             LoadCard(load, nav, { load = if (load.waitUntil > 0) load.copy(card = false) else Load() }, if (core.data.settings.strict) null else ({ reload(true, true) })) { reload(true) }
             FlowRow(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
                 LocalLevels.current.let { val clock = LocalDateTime.now(BERLIN); val soon = core.data.settings.closingSoon; val l = if (!info.open) 2 else if (info.closing(clock, soon) != null) 1 else 0; Pill(info.label(clock, soon), it.bg[l], it.fg[l], R.ic_schedule) }
@@ -71,10 +72,10 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Fuel.entries.forEach { f -> val on = f == fuel
                 Surface(selected = on, onClick = { fuel = f }, modifier = Modifier.weight(1f).semantics { role = Role.RadioButton }, shape = RoundedCornerShape(if (on) 32.dp else 16.dp), color = if (on) cs.primaryContainer else cs.surfaceContainer) { Column(Modifier.padding(4.dp, 14.dp), horizontalAlignment = Alignment.CenterHorizontally) { Text(f.label, style = MaterialTheme.typography.labelLarge, color = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant); PriceText(s.price(f), MaterialTheme.typography.headlineSmallEmphasized) } } } }
-            val mean = remember(s, fuel, now, core.data.hidden, core.data.hours) { if (info.open) core.meanAround(s, fuel) else null }; PriceNotes(s, core.view.copy(fuel = fuel), mean, now, cs.onSurfaceVariant, Modifier.padding(start = 8.dp, top = 10.dp))
+            val mean = remember(s, fuel, now, core.data.hidden, core.data.hours) { if (info.open) core.meanAround(s, fuel) else null }; PriceNotes(s, core.view.copy(fuel = fuel), mean, now, cs.onSurfaceVariant, Modifier.padding(start = 8.dp, top = 12.dp), true)
             Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp)) {
                 Button({ navigate(ctx, s, name) }, modifier = Modifier.weight(1f).heightIn(min = 56.dp), colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Ic(R.ic_navigation, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.route)) }
-                val a = core.data.alarms[id]; FilledTonalButton({ alarm = true }, modifier = Modifier.weight(1f).heightIn(min = 56.dp), enabled = !core.demo, shapes = ButtonDefaults.shapes()) { Ic(if (a == null) R.ic_notifications else R.ic_notifications_active, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(if (a == null) tr(S.alarm) else "${a.fuel.short} ≤ ${euro(a.limit)}", maxLines = 1) }
+                val a = core.data.alarms[id]; FilledTonalButton({ alarm = true }, modifier = Modifier.weight(1f).heightIn(min = 56.dp).semantics { if (a != null) contentDescription = tr(S.alarm_from, a.fuel.label, euro(a.limit)) }, enabled = !core.demo, shapes = ButtonDefaults.shapes()) { Ic(if (a == null) R.ic_notifications else R.ic_notifications_active, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(if (a == null) tr(S.alarm) else "${a.fuel.short} ≤ ${euro(a.limit)}", maxLines = 1) }
             }
             if (core.data.alarms[id] != null) MuteCard(Modifier.padding(top = 12.dp))
             Section(tr(S.hours))
@@ -143,15 +144,19 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
     fun suggest(f: Fuel) = ((price(f) ?: 1700) - 30) / 10 * 10 + 9
     var limit by rememberSaveable { mutableIntStateOf(old?.limit ?: suggest(start)) }; var bg by rememberSaveable { mutableStateOf(true) }; val needBg = core.data.settings.background == 0
     fun save() { onSave(Alarm(fuel, limit)); if (needBg && bg) core.settings { it.copy(background = 1) }; onClose() }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) Toast.makeText(ctx, tr(S.alarm_muted), Toast.LENGTH_LONG).show(); save() }
-    AlertDialog(onClose, { Button({ if (mayNotify(ctx)) save() else ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, colors = buttonColors()) { Text(tr(S.save)) } }, dismissButton = { if (old != null) TextButton({ onSave(null); onClose() }) { Text(tr(S.delete)) }; TextButton(onClose) { Text(tr(S.cancel)) } }, icon = { Ic(R.ic_notifications_active) }, title = { Text(title) }, text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-        Choice(Fuel.entries, fuel, { it.short }, Modifier.fillMaxWidth(), tr(S.fuel)) { fuel = it; limit = suggest(it) }
+    fun muted() = Toast.makeText(ctx, tr(S.alarm_muted), Toast.LENGTH_LONG).show()
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) muted(); save() }
+    fun canAsk() = android.os.Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    AlertDialog(onClose, { Button({ if (!mayNotify(ctx) && canAsk()) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else save() }, colors = buttonColors()) { Text(tr(S.save)) } }, dismissButton = { if (old != null) TextButton({ onSave(null); onClose() }) { Text(tr(S.delete)) }; TextButton(onClose) { Text(tr(S.cancel)) } }, icon = { Ic(R.ic_notifications_active) }, title = { Text(title) }, text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+        Choice(Fuel.entries, fuel, { it.short }, Modifier.fillMaxWidth(), tr(S.fuel)) { if (it != fuel) { fuel = it; limit = suggest(it) } }
         Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             FilledTonalIconButton({ limit = (limit - 10).coerceAtLeast(509) }, shapes = IconButtonDefaults.shapes()) { Text("−", Modifier.semantics { contentDescription = tr(S.cent_less) }, style = MaterialTheme.typography.titleLarge) }
             Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(tr(S.at_most), style = MaterialTheme.typography.labelMedium); PriceText(limit, MaterialTheme.typography.displaySmallEmphasized); price(fuel)?.let { Text("$now ${euro(it)}", style = MaterialTheme.typography.bodySmall) } }
             FilledTonalIconButton({ limit = (limit + 10).coerceAtMost(3999) }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_add, tr(S.cent_more)) } }
-        if (needBg) Row(Modifier.clickable { bg = !bg }, verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.alarm_hourly)); Text(tr(S.alarm_hourly_text), style = MaterialTheme.typography.bodySmall) }; Switch(bg, null) }
+        if (needBg) Row(Modifier.toggleable(bg, role = Role.Switch) { bg = it }, verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f).padding(end = 12.dp)) { Text(tr(S.alarm_hourly)); Text(tr(S.alarm_hourly_text), style = MaterialTheme.typography.bodySmall) }; Switch(bg, null) }
         if (note != null) Text(note, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+        // Fest im Dialog: Vor Android 10 zeigt das System ohne Erlaubnis auch keine Einblendungen (Toast).
+        if (!mayNotify(ctx) && !canAsk()) Text(tr(S.alarm_muted), Modifier.padding(top = 8.dp), MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     } })
 }
 

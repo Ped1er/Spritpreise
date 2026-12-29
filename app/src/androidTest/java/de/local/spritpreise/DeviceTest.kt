@@ -14,12 +14,12 @@ import org.junit.runner.RunWith
 /** Alarm, Zeitplan, Sicherung und Abfragelimit mit erfundenen Preisen, ohne Server */
 @RunWith(AndroidJUnit4::class)
 class DeviceTest {
-    private val inst = InstrumentationRegistry.getInstrumentation(); private val ctx = inst.targetContext
+    private val inst = InstrumentationRegistry.getInstrumentation(); private val ctx = inst.targetContext; private val auto = inst.uiAutomation
     private val clock get() = android.os.SystemClock.elapsedRealtime()
     /** Limit leeren und mit [n] Anfragen belegen, die [ago] ms her sind */
     private fun gate(n: Int, ago: Long = 0) { Api.gate = RateGate(List(n) { clock - ago }).apply { strict = ctx.core.data.settings.strict } }
     @Test fun ablauf() = runBlocking(Dispatchers.Main) {
-        inst.uiAutomation.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        if (android.os.Build.VERSION.SDK_INT >= 33) auto.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         val core = ctx.core; core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(background = 1) }
         val now = System.currentTimeMillis(); val id = "474e5046-deaf-4f9b-9a32-9797b778f047"
         fun s(p: Int, open: Boolean = true) = Station(id, "Test", "Testmarke", lat = 52.5, lng = 13.4, e10 = p, isOpen = open, at = now)
@@ -77,6 +77,15 @@ class DeviceTest {
         core.settings { it.copy(auto = false) }; core.changeKey("00000000-1111-2222-3333-444444444444"); core.changeKey(DEMO_KEY); core.show(false); assertFalse(waits(x.id))
         core.refresh(); assertTrue(waits(x.id)); core.show(true); assertTrue(!waits(x.id) && !waits(Core.FAVS)); core.show(false); assertTrue(waits(x.id))
         core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(auto = true) }; core.foreground(false)
+
+        // Ohne Netz bleibt der Fehler der Favoriten stehen, und der Hintergrund weiß, dass er es erneut versuchen muss
+        fun shell(c: String) = auto.executeShellCommand(c).let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { s -> s.readBytes() } }
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        core.foreground(false); core.changeKey(DEMO_KEY); shell("svc wifi disable"); shell("svc data disable")
+        try { withTimeout(60_000) { while (cm.activeNetwork != null) delay(200) }; Api.gate = RateGate(emptyList()) { }; core.update { d -> d.copy(favs = d.favs.map { it.copy(at = 1) }) }
+            assertFalse(core.refreshBackground(Core.FAVS)); assertNotNull(core.loads[Core.FAVS]!!.error)
+        } finally { shell("svc wifi enable"); shell("svc data enable") }
+        withTimeout(60_000) { while (cm.activeNetwork == null) delay(200) }; core.changeKey("00000000-1111-2222-3333-444444444444")
 
         // Umkreis-Alarm: die günstigste geöffnete zählt, in der Ruhezeit bleibt er scharf
         nm.cancelAll(); core.update { it.copy(alarms = emptyMap()) }; val p = core.data.places.first { it.id == x.id }; core.setPlaceAlarm(p.id, Alarm(Fuel.E10, 1700))

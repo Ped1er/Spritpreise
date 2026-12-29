@@ -9,7 +9,7 @@ private const val REACH = MAX_RADIUS - .15
 /** Eine Anfrage. [radius] null: Preisabfrage für [favs] (höchstens zehn), sonst Umkreissuche. */
 class Step(val lat: Double, val lng: Double, val radius: Double?, val places: Set<String>, val favs: Set<String>) {
     /** Liegt der ganze Umkreis von [p] in dieser Umkreissuche? */
-    fun covers(p: Place) = radius != null && distanceKm(lat, lng, p.lat, p.lng).let { it + p.radius <= radius || it < .001 && p.radius <= radius + .001 }
+    fun covers(p: Place) = radius != null && distanceKm(lat, lng, p.lat, p.lng).let { it + p.radius + .07 <= radius || it < .001 && p.radius <= radius + .001 }
 }
 
 private class Target(val id: String, val lat: Double, val lng: Double, val r: Double) { val place get() = r > 0 }
@@ -56,6 +56,7 @@ private fun circle(must: List<Target>, all: List<Target>): Step? {
         x += (at[k].x - x) / (n + 1); y += (at[k].y - y) / (n + 1); val c = C(x, y); if (need(c) < need(small)) small = c }
     if (set.any { !near[it].within(small.lat, small.lng) }) small = best
     for (i in set) if (need(at[i]) <= need(small) + .01 && set.all { near[it].within(at[i].lat, at[i].lng) }) small = at[i]
+    // Reserve, weil die Mitte beim Abfragen auf drei Nachkommastellen gerundet wird
     val r = need(small); val own = set.size == 1 && near[set[0]].place
-    return Step(small.lat, small.lng, if (own) r else minOf(MAX_RADIUS, ceil((r + .1) * 10) / 10), set.filter { near[it].place }.mapTo(HashSet()) { near[it].id }, set.filter { !near[it].place }.mapTo(HashSet()) { near[it].id })
+    return Step(small.lat, small.lng, if (own) minOf(MAX_RADIUS, r + .1) else minOf(MAX_RADIUS, ceil((r + .1) * 10) / 10), set.filter { near[it].place }.mapTo(HashSet()) { near[it].id }, set.filter { !near[it].place }.mapTo(HashSet()) { near[it].id })
 }

@@ -222,7 +222,8 @@ fun arrange(list: List<Entry>, set: Settings): List<Entry> {
 fun level(price: Int?, prices: List<Int>): Int? {
     if (price == null || prices.isEmpty()) return null
     if (prices.max() - prices.min() < 10) return if (price <= prices.max()) 0 else 2
-    return (prices.count { it < price } * 3 / prices.size).coerceIn(0, 2)
+    // Gleiche Preise teilen sich den mittleren Rang, sonst wären viele gleich teure alle „günstig“
+    return if (price <= prices.min()) 0 else ((prices.count { it < price } + (prices.count { it == price } - 1).coerceAtLeast(0) / 2.0) * 3 / prices.size).toInt().coerceIn(0, 2)
 }
 
 fun cents(tenths: Int) = "${num(tenths / 10.0)} ct"

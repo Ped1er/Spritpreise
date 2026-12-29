@@ -19,19 +19,22 @@ import java.time.LocalDateTime
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         if (d.favs.isEmpty()) { Empty(R.ic_star, tr(S.favs_none), tr(S.favs_none_text), tr(S.to_places)) { nav.tab = 0 }; return }
         val rows = remember(d.favs, d.hours, set.fuel, now) { val t = LocalDateTime.now(BERLIN); d.favs.map { it to openInfo(it, d.hours[it.id], core.official[it.id], t, now) }.sortedWith(compareBy({ it.first.price(set.fuel) == null }, { !it.second.open }, { it.first.price(set.fuel) })) }
-        Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.widget_favs), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized); Status(load, d.favs.minOf { it.at }, now) }; RefreshButton(load.busy) { core.refresh() } }
-        FuelChoice(core, Modifier.fillMaxWidth().padding(horizontal = 12.dp))
-        if (load.error != null || load.card) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)) { LoadCard(load, nav, { core.dismiss(Core.FAVS) }, (core::force).takeIf { !set.strict }) { core.refresh() } }
+        // Farbe nur, wenn die Umgebung schon geladen ist: Dafür fragt die App nie eigens ab
+        val levels = remember(rows, core.caches.values.sumOf { it.at }, d.hidden) { rows.map { (s, info) -> if (info.open) level(s.price(set.fuel), core.pricesAround(s, set.fuel)) else null } }
+        val open = rows.filter { it.second.open }.mapNotNull { it.first.price(set.fuel) }; val best = open.minOrNull().takeIf { open.size > 1 }; val side = side(12.dp); val ctx = androidx.compose.ui.platform.LocalContext.current
+        Row(Modifier.padding(horizontal = side - 12.dp).padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.widget_favs), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized); FlowRow(Modifier.padding(top = 4.dp), Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { if (core.demo) Pill(tr(S.demo_prices), cs.errorContainer, cs.onErrorContainer); Status(load, d.favs.minOf { it.at }, now) } }; RefreshButton(load.busy) { core.refresh() } }
+        FuelChoice(core, Modifier.fillMaxWidth().padding(horizontal = side))
+        if (load.error != null || load.card) Box(Modifier.padding(start = side, end = side, top = 8.dp)) { LoadCard(load, nav, { core.dismiss(Core.FAVS) }, (core::force).takeIf { !set.strict }) { core.refresh() } }
         val st = rememberPullToRefreshState()
         PullToRefreshBox(load.busy, { core.refresh() }, Modifier.weight(1f), st, indicator = { PullToRefreshDefaults.LoadingIndicator(st, load.busy, Modifier.align(Alignment.TopCenter)) }) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (core.demo) item("demo") { Text(tr(S.demo), Modifier.padding(8.dp), cs.error, style = MaterialTheme.typography.labelLarge) }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(side, 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(rows.size, { rows[it].first.id }) { i -> val (s, info) = rows[i]
                     Segment(i, rows.size, Modifier.animateItem(), { nav.detail = s.id }) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) { Row(verticalAlignment = Alignment.CenterVertically) { Text(d.name(s), Modifier.weight(1f, false), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis); d.alarms[s.id]?.let { a -> Spacer(Modifier.width(6.dp)); Ic(R.ic_notifications_active, tr(S.alarm_from, a.fuel.label, euro(a.limit)), Modifier.size(16.dp), cs.primary) } }
-                                Text(s.address, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis); val clock = LocalDateTime.now(BERLIN); Text(info.label(clock, set.closingSoon) + if (info.own) tr(S.own_time) else "", style = MaterialTheme.typography.bodySmall, color = if (info.open && info.closing(clock, set.closingSoon) == null) cs.onSurfaceVariant else cs.error) }
-                            Spacer(Modifier.width(12.dp)); PriceText(s.price(set.fuel), MaterialTheme.typography.headlineMediumEmphasized, if (info.open) cs.onSurface else cs.onSurfaceVariant)
+                        val p = s.price(set.fuel)
+                        PriceRow({ PricePill(p, levels.getOrNull(i)); if (p != null && best != null && info.open) Text(if (p == best) tr(S.cheapest) else "+${cents(p - best)}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant) },
+                            { IconButton({ navigate(ctx, s, d.name(s)) }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_navigation, tr(S.route_to, d.name(s)), tint = cs.primary) } }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text(d.name(s), Modifier.weight(1f, false), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis); d.alarms[s.id]?.let { a -> Spacer(Modifier.width(6.dp)); Ic(R.ic_notifications_active, tr(S.alarm_from, a.fuel.label, euro(a.limit)), Modifier.size(16.dp), cs.primary) } }
+                            Text(s.address, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis); val clock = LocalDateTime.now(BERLIN); Text(info.label(clock, set.closingSoon) + if (info.own) tr(S.own_time) else "", style = MaterialTheme.typography.bodySmall, color = if (info.open && info.closing(clock, set.closingSoon) == null) cs.onSurfaceVariant else cs.error)
                         }
                     } }
                 item("quelle") { Source() }

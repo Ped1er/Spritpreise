@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
@@ -32,7 +34,7 @@ val LocalDark = staticCompositionLocalOf { false }
     val dark = when (mode) { ThemeMode.SYSTEM -> isSystemInDarkTheme(); ThemeMode.LIGHT -> false; ThemeMode.DARK -> true }
     val ctx = LocalContext.current
     CompositionLocalProvider(LocalLevels provides if (dark) DARK else LIGHT, LocalDark provides dark) {
-        MaterialExpressiveTheme(colorScheme = if (dark) dynamicDarkColorScheme(ctx) else gentle(dynamicLightColorScheme(ctx)), motionScheme = MotionScheme.expressive(), content = content)
+        MaterialExpressiveTheme(colorScheme = if (!de.local.spritpreise.systemColors) (if (dark) BRAND_DARK else BRAND_LIGHT) else if (dark) dynamicDarkColorScheme(ctx) else gentle(dynamicLightColorScheme(ctx)), motionScheme = MotionScheme.expressive(), content = content)
     }
 }
 
@@ -54,15 +56,43 @@ fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "${num(d
     Text(t, modifier.semantics { contentDescription = if (p == null) tr(S.no_price) else tr(S.euros, euro(p)) }, color, style = style, maxLines = 1, softWrap = false)
 }
 
+/** Preisschild in der Farbe der Preisstufe, ohne Vergleich neutral */
+@Composable fun PricePill(p: Int?, level: Int?, big: Boolean = false) { val lv = LocalLevels.current; val cs = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(16.dp), color = level?.let { lv.bg[it] } ?: cs.surfaceContainerHighest, contentColor = level?.let { lv.fg[it] } ?: cs.onSurface) { PriceText(p, (if (big) MaterialTheme.typography.headlineSmallEmphasized else MaterialTheme.typography.titleLargeEmphasized).copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(10.dp, 4.dp)) } }
+
+/** Sehr große Schrift: Nebeneinander passt dann nicht mehr alles */
+@Composable fun large() = LocalDensity.current.fontScale >= 1.5f
+/** Listenzeile mit Angaben, Preis und Schaltfläche; bei sehr großer Schrift steht der Preis unter den Angaben */
+@Composable fun PriceRow(price: @Composable ColumnScope.() -> Unit, button: @Composable () -> Unit, text: @Composable ColumnScope.() -> Unit) { val large = large()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { text(); if (large) Column(Modifier.padding(top = 6.dp), content = price) }
+        if (!large) { Spacer(Modifier.width(12.dp)); Column(horizontalAlignment = Alignment.End, content = price) }
+        Box(Modifier.padding(start = 4.dp).offset(x = 8.dp)) { button() }
+    } }
+
+/** Zählt hoch, wenn eine Meldung oder ein Widget etwas öffnet */
+val LocalOpened = compositionLocalOf { 0 }
+/** Dann schließen sich Blätter und Dialoge, die sonst darüber lägen */
+@Composable fun OnOpened(close: () -> Unit) { val n = LocalOpened.current; var seen by rememberSaveable { mutableIntStateOf(n) }; LaunchedEffect(n) { if (n != seen) { seen = n; close() } } }
+
+/** Breite des Fensters */
+@Composable fun windowWidth(): Dp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+/** Ab hier steht die Navigation links statt unten */
+val WIDE = 600.dp; val RAIL = 80.dp
+/** Seitenrand, der den Inhalt auf breiten Bildschirmen mittig und lesbar schmal hält */
+@Composable fun side(least: Dp, rail: Boolean = true, most: Dp = 640.dp): Dp { val w = windowWidth(); return maxOf(least, (w - (if (rail && w >= WIDE) RAIL else 0.dp) - most) / 2) }
+
 @Composable fun Ic(id: Int, desc: String? = null, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) = Icon(painterResource(id), desc, modifier, tint)
 
-/** Verbundene Schaltflächengruppe (M3 Expressive) als Auswahl */
-@Composable fun <T> Choice(options: List<T>, selected: T, label: (T) -> String, modifier: Modifier = Modifier, desc: String = "", onSelect: (T) -> Unit) {
-    Row(modifier.semantics { if (desc.isNotEmpty()) contentDescription = desc }.selectableGroup(), Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+/** Verbundene Schaltflächengruppe (M3 Expressive) als Auswahl; [short] ersetzt [label], wenn der Platz selbst bei kleiner Schrift nicht reicht */
+@Composable fun <T> Choice(options: List<T>, selected: T, label: (T) -> String, modifier: Modifier = Modifier, desc: String = "", short: (T) -> String = label, onSelect: (T) -> Unit) {
+    val density = LocalDensity.current; val min = if (density.fontScale > 1.3f) 8.sp else 11.sp; val style = MaterialTheme.typography.labelLarge; val measure = rememberTextMeasurer(); var width by remember { mutableIntStateOf(0) }
+    val tight = width > 0 && with(density) { val each = width / options.size - 16.dp.roundToPx(); options.any { measure.measure(label(it), style.copy(fontSize = min), softWrap = false).size.width > each } }
+    Row(modifier.onSizeChanged { width = it.width }.semantics { if (desc.isNotEmpty()) contentDescription = desc }.selectableGroup(), Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
         options.forEachIndexed { i, o ->
             ToggleButton(o == selected, { onSelect(o) }, Modifier.weight(1f).semantics { role = Role.RadioButton }, colors = toggleColors(), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                 shapes = when (i) { 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes(); options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes(); else -> ButtonGroupDefaults.connectedMiddleButtonShapes() }) {
-                Text(label(o), maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(8.sp, 14.sp, .5.sp)) }
+                Text(if (tight) short(o) else label(o), Modifier.semantics { if (tight) contentDescription = label(o) }, maxLines = 1, softWrap = false, style = style, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(min, 14.sp, .5.sp)) }
         }
     }
 }

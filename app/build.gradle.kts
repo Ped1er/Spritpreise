@@ -11,14 +11,14 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "de.local.spritpreise"
-        minSdk = 35
+        minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Eine APK für alle Handys: arm64 = heutige, armeabi-v7a = ältere und sehr einfache. Mit -Pemulator nur x86_64.
+        ndk { abiFilters += if (providers.gradleProperty("emulator").isPresent) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
     }
-    // Pixel 9 = arm64; x86_64 nur für den Emulator
-    splits { abi { isEnable = true; reset(); include("arm64-v8a", "x86_64"); isUniversalApk = false } }
     signingConfigs {
         if (signing.isNotEmpty()) create("release") {
             storeFile = rootProject.file(signing.getProperty("storeFile"))
@@ -46,6 +46,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("androidx.glance:glance-appwidget:1.2.0")
+    implementation("androidx.glance:glance-material3:1.2.0")
     implementation("org.maplibre.gl:android-sdk-opengl:13.8.1")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation(bom)

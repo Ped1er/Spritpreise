@@ -22,8 +22,9 @@ private fun minutes(t: String): Int? {
     return (h * 60 + m).takeIf { h in 0..24 && m in 0..59 && it <= 1440 }
 }
 
-private val STEMS = listOf("mo", "di", "mi", "do", "fr", "sa", "so")
-private fun day(t: String): Int? = if (t.startsWith("fei")) 7 else STEMS.indexOfFirst { t.startsWith(it) }.takeIf { it >= 0 }
+private val DAYS = listOf("montag" to 0, "dienstag" to 1, "mittwoch" to 2, "donnerstag" to 3, "freitag" to 4, "samstag" to 5, "sonntag" to 6, "sonnabend" to 5, "feiertag" to 7)
+/** Ganzer Name, auch mit Endung („montags“, „Feiertagen“), oder Abkürzung ab zwei Buchstaben; „Mo Winterzeit“ gilt als unbekannt */
+private fun day(t: String): Int? { val w = t.filter(Char::isLetter).takeIf { it.length > 1 } ?: return null; return DAYS.firstOrNull { (n, _) -> n.startsWith(w) || w.startsWith(n) && w.drop(n.length) in listOf("s", "e", "en") }?.second }
 
 /** „Mo-Fr“, „Samstag, Sonntag, Feiertag“, „täglich ausser Sonn- und Feiertagen“ … – null, wenn etwas Unbekanntes vorkommt. */
 internal fun parseDays(text: String): Set<Int>? {
@@ -98,7 +99,7 @@ val BERLIN: ZoneId = ZoneId.of("Europe/Berlin")
 
 class OpenInfo(val open: Boolean, val text: String, val own: Boolean, /** nächster Ladenschluss, falls bekannt */ val closes: LocalDateTime? = null) {
     /** Minuten bis zum Ladenschluss, wenn es höchstens [limit] sind */
-    fun closing(now: LocalDateTime, limit: Int): Int? = closes?.takeIf { open && limit > 0 }?.let { ceil(ChronoUnit.SECONDS.between(now, it) / 60.0).toInt() }?.takeIf { it in 1..limit }
+    fun closing(now: LocalDateTime, limit: Int): Int? = closes?.takeIf { open && limit > 0 }?.let { ceil(ChronoUnit.SECONDS.between(now.atZone(BERLIN), it.atZone(BERLIN)) / 60.0).toInt() }?.takeIf { it in 1..limit }
     fun label(now: LocalDateTime, limit: Int) = closing(now, limit)?.let { tr(S.closes_in, it, clock(closes!!.hour * 60 + closes.minute)) } ?: text
 }
 
@@ -116,9 +117,9 @@ fun mergeHours(old: Official?, new: Official): Official = when {
  */
 fun openInfo(s: Station, own: Week?, official: Official?, now: LocalDateTime, nowMs: Long): OpenInfo {
     own?.let { val a = it.at(now); return OpenInfo(a.open, describe(a, now), true, a.change.takeIf { _ -> a.open }) }
-    val special = official?.overrides.orEmpty().map { it to overrideRange(it) }.firstOrNull { (_, r) -> if (r == null) nowMs - official!!.at < 7 * DAY else now in r } // ohne lesbaren Zeitraum nur, solange die Angabe frisch ist
-    if (special?.second != null && CLOSED in special.first.lowercase()) return OpenInfo(false, tr(S.closed_temp), false)
-    val week = if (special == null) official?.week() else null
+    val special = official?.overrides.orEmpty().map { it to overrideRange(it) }.filter { (_, r) -> if (r == null) nowMs - official!!.at < 7 * DAY else now in r } // ohne lesbaren Zeitraum nur, solange die Angabe frisch ist
+    if (special.any { (t, r) -> r != null && CLOSED in t.lowercase() }) return OpenInfo(false, tr(S.closed_temp), false)
+    val week = if (special.isEmpty()) official?.week() else null
     // Passte der Plan zum Zeitpunkt der Abfrage zur Meldung, gilt er auch für jetzt (sonst bliebe es nach Ladenschluss „geöffnet“)
     if (week != null && (nowMs - s.at > 30 * 60_000 || week.at(now.minus(nowMs - s.at, ChronoUnit.MILLIS)).open == s.isOpen)) { val a = week.at(now); return OpenInfo(a.open, describe(a, now), false, a.change.takeIf { _ -> a.open }) }
     return OpenInfo(s.isOpen, if (s.isOpen) tr(S.open) else tr(S.closed), false)
@@ -128,7 +129,7 @@ private fun describe(a: OpenAt, now: LocalDateTime): String {
     val c = a.change ?: return if (a.open) tr(S.open_always) else tr(S.closed)
     val days = ChronoUnit.DAYS.between(now.toLocalDate(), c.toLocalDate())
     val at = clock(c.hour * 60 + c.minute)
-    if (a.open) return tr(S.open_until, when { days == 0L || days == 1L && c.hour < 6 -> at; days == 1L -> tr(S.tomorrow, at); else -> "${dayShort(c.dayOfWeek.value - 1)} $at" })
+    if (a.open) return tr(S.open_until, when { days == 0L || days == 1L && c.hour < 6 && ChronoUnit.HOURS.between(now, c) < 24 -> at; days == 1L -> tr(S.tomorrow, at); else -> "${dayShort(c.dayOfWeek.value - 1)} $at" })
     return tr(S.closed_opens, when (days) { 0L -> at; 1L -> tr(S.tomorrow, at); else -> "${dayShort(c.dayOfWeek.value - 1)} $at" })
 }
 

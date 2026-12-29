@@ -1,9 +1,7 @@
 package de.local.spritpreise
 
-import android.Manifest
 import android.app.*
 import android.content.*
-import android.content.pm.PackageManager
 import androidx.compose.runtime.*
 import androidx.work.*
 import de.local.spritpreise.core.*
@@ -18,14 +16,17 @@ class App : Application() {
     /** Texte in der gewählten Sprache; als Compose-Zustand, damit bei einem Wechsel auch Widgets neu gezeichnet werden */
     private var strings by mutableStateOf<android.content.res.Resources?>(null); private var tags = ""
     /** Im Hintergrund gilt für die App zeitweise die Systemsprache, daher zählt die Auswahl selbst. */
-    private fun language() { val m = getSystemService(LocaleManager::class.java); val l = m.applicationLocales.takeIf { !it.isEmpty } ?: m.systemLocales; if (l.toLanguageTags() == tags) return
+    private fun language() { val l = Language.list(this); if (l.toLanguageTags() == tags) return
         tags = l.toLanguageTags(); strings = createConfigurationContext(android.content.res.Configuration().apply { setLocales(l) }).resources; channel() }
     override fun onCreate() {
-        super.onCreate(); texts = { id, a -> strings!!.let { if (a.isEmpty()) it.getString(id) else it.getString(id, *a) } }; language()
+        super.onCreate(); texts = { id, a -> strings!!.let { if (a.isEmpty()) it.getString(id) else it.getString(id, *a) } }; Language.migrate(this); language()
         // Durchsichtige Widgets richten ihre Schriftfarbe nach dem Hintergrundbild
-        runCatching { WallpaperManager.getInstance(this).addOnColorsChangedListener({ _, _ -> if (core.data.settings.widgets == Backdrop.CLEAR) core.scope.launch { runCatching { refreshWidget(this@App) } } }, android.os.Handler(mainLooper)) }
+        onWallpaper(this) { if (core.data.settings.widgets == Backdrop.CLEAR) core.scope.launch { runCatching { refreshWidget(this@App) } } }
     }
-    override fun onConfigurationChanged(c: android.content.res.Configuration) { super.onConfigurationChanged(c); relabel() }
+    override fun onConfigurationChanged(c: android.content.res.Configuration) { super.onConfigurationChanged(c); relabel()
+        // Ab Android 12 schaltet das System die Farben der Widgets selbst um
+        val n = c.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK; if (n != night) { night = n; if (!systemColors) core.scope.launch { runCatching { refreshWidget(this@App) } } } }
+    private var night = android.content.res.Resources.getSystem().configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
     /** nach einem möglichen Sprachwechsel, auch beim Start eines Fensters */
     fun relabel() { language(); val p = getSharedPreferences("sprache", MODE_PRIVATE); if (p.getString("widgets", "") == tags) return // auch wenn sie bei beendeter App gewechselt hat
         p.edit().putString("widgets", tags).apply(); core.scope.launch { runCatching { refreshWidget(this@App) } } }
@@ -60,7 +61,6 @@ class Refresh(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     }
 }
 
-fun mayNotify(ctx: Context) = ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 /** [place]: Umkreis-Alarm für diesen Ort */
 fun notifyAlarm(ctx: Context, s: Station, a: Alarm, name: String, place: Place? = null) {
     if (!mayNotify(ctx)) return

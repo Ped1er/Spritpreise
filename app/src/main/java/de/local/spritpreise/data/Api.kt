@@ -36,14 +36,15 @@ private fun station(o: JsonObject, now: Long): Station? {
     return Station(id, o.text("name"), o.text("brand"), o.text("street"), o.str("houseNumber"), o.str("postCode").let { if (it.all(Char::isDigit) && it.isNotEmpty()) it.padStart(5, '0') else it }, o.str("place"),
         o.num("lat") ?: return null, o.num("lng") ?: return null, o.price("e5"), o.price("e10"), o.price("diesel"), o.bool("isOpen"), now)
 }
-internal fun parseStations(body: String, now: Long) = (root(body)["stations"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { o -> station(o, now) } }
+private fun field(body: String, name: String) = root(body)[name] ?: throw ApiException(tr(S.err_answer), code = 200)
+internal fun parseStations(body: String, now: Long) = (field(body, "stations") as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { o -> station(o, now) } }.distinctBy { it.id }
 
 private val FUELS = mapOf("super e5" to Fuel.E5, "super e10" to Fuel.E10, "diesel" to Fuel.DIESEL)
 /** Zeitstempel mit kurzer Zeitzone, z. B. „2026-12-29T20:32:57+01“ */
 private fun instant(t: String) = runCatching { java.time.OffsetDateTime.parse(t.replace(Regex("[+-]\\d\\d$"), "$0:00")).toInstant().toEpochMilli() }.getOrNull()
 private val DAYS = mapOf("mon" to "Mo", "tue" to "Di", "wed" to "Mi", "thu" to "Do", "fri" to "Fr", "sat" to "Sa", "sun" to "So", "hol" to "Feiertag")
 /** Umkreissuche der Version 4: Tankstellen samt Öffnungszeiten. Ohne Zeiten und geöffnet heißt rund um die Uhr (mit der Einzelabfrage verglichen, 12/2026). */
-internal fun parseSearch(body: String, now: Long): List<Pair<Station, Official?>> = ((root(body)["stations"] ?: throw ApiException(tr(S.err_answer), code = 200)) as? JsonArray).orEmpty().mapNotNull { e ->
+internal fun parseSearch(body: String, now: Long): List<Pair<Station, Official?>> = (field(body, "stations") as? JsonArray).orEmpty().mapNotNull { e ->
     val o = e as? JsonObject ?: return@mapNotNull null; val c = o["coords"] as? JsonObject ?: return@mapNotNull null
     val fuels = (o["fuels"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }; fun price(vararg n: String) = fuels.firstOrNull { it.str("name").lowercase() in n }?.price("price")
     val open = o.bool("isOpen")
@@ -54,8 +55,8 @@ internal fun parseSearch(body: String, now: Long): List<Pair<Station, Official?>
     val times = raw.orEmpty().mapNotNull { it as? JsonObject }.flatMap { t -> val d = (t["days"] as? JsonArray).orEmpty().mapNotNull { DAYS[(it as? JsonPrimitive)?.contentOrNull] }.joinToString(", ")
         if (d.isEmpty()) emptyList() else (t["times"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { RawTime(d, it.str("open"), it.str("close")) } }
     s to when { times.isNotEmpty() -> Official(times = times); raw != null && raw.isEmpty() && open -> Official(wholeDay = true, derived = true); else -> null }
-}
-internal fun parsePrices(body: String) = (root(body)["prices"] as? JsonObject).orEmpty().mapNotNull { (id, v) ->
+}.distinctBy { it.first.id }
+internal fun parsePrices(body: String) = (field(body, "prices") as? JsonObject).orEmpty().mapNotNull { (id, v) ->
     val o = v as? JsonObject ?: return@mapNotNull null; val st = o.str("status")
     id to PriceInfo(st == "open", o.price("e5"), o.price("e10"), o.price("diesel"), st == "closed") }.toMap()
 internal fun parseOfficial(body: String, now: Long): Official {
@@ -109,6 +110,10 @@ class RateGate(saved: List<Long> = emptyList(), private val save: (List<Long>) -
     companion object { const val WINDOW = 180_000L }
 }
 
+/** Text bis zu einer Größe, die nie den Arbeitsspeicher sprengt; null, wenn es mehr ist */
+fun java.io.InputStream.text(max: Int = 20_000_000): String? { val out = java.io.ByteArrayOutputStream(); val b = ByteArray(16_384)
+    while (true) { val n = read(b); if (n < 0) return out.toString("UTF-8"); if (out.size() + n > max) return null; out.write(b, 0, n) } }
+
 object Api {
     private const val BASE = "https://creativecommons.tankerkoenig.de/json/"
     /** Umkreissuche mit Öffnungszeiten */
@@ -127,7 +132,7 @@ object Api {
             val code = c.responseCode
             if (code == 429 || code == 503) throw ApiException(tr(S.err_busy), code = code)
             if (code !in 200..299) throw ApiException(tr(S.err_code, code), code = code)
-            c.inputStream.use { it.readBytes().decodeToString() }
+            c.inputStream.use { it.text() } ?: throw ApiException(tr(S.err_answer), code = code)
         } catch (e: ApiException) { throw e } catch (e: CancellationException) { throw e } catch (e: Exception) {
             ensureActive()
             throw ApiException(unsent = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException, message = if (e is SocketTimeoutException) tr(S.err_timeout) else tr(S.err_offline))

@@ -31,6 +31,7 @@ import de.local.spritpreise.Nav
 import de.local.spritpreise.core.*
 import de.local.spritpreise.data.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 import java.time.LocalDateTime
 import kotlin.math.*
 
@@ -46,16 +47,23 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     val nested = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource) = if (available.y < 0 && y > stops[0] && source == NestedScrollSource.UserInput) Offset(0f, drag(available.y)) else Offset.Zero
         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) = if (available.y > 0 && source == NestedScrollSource.UserInput) Offset(0f, drag(available.y)) else Offset.Zero
-        override suspend fun onPreFling(available: Velocity) = if (moving) { settle(available.y); available } else Velocity.Zero
+        override suspend fun onPreFling(available: Velocity): Velocity { val at = stops.indexOfFirst { abs(it - y) < 1 }
+            // Bis genau auf eine Raste gezogen: nur merken, der Schwung gehört der Liste
+            return if (at < 0) { settle(available.y); available } else { stop = at; Velocity.Zero } }
     }
 }
 
 @Composable fun PlacesScreen(core: Core, nav: Nav) {
     val d = core.data; val set = core.view; val place = d.places.firstOrNull { it.id == d.selected } ?: d.places.firstOrNull()
-    var manage by rememberSaveable { mutableStateOf(false) }; var options by rememberSaveable { mutableStateOf(false) }
+    var manage by rememberSaveable { mutableStateOf(false) }; var options by rememberSaveable { mutableStateOf(false) }; var ask by rememberSaveable { mutableStateOf(false) }; var alarm by rememberSaveable(place?.id) { mutableStateOf(false) }; OnOpened { manage = false; options = false; ask = false; alarm = false }
+    // Hier oben, weil die Liste je nach Ausrichtung an anderer Stelle steht und Drehen sonst alles verwirft
+    val ls = rememberLazyListState(); val jumped = rememberSaveable { mutableIntStateOf(nav.jump) }; val ordered = rememberSaveable { mutableStateOf("") }
     val now = ticking(30_000)
-    Column(Modifier.fillMaxSize()) {
-        PlaceTabs(d.places, place?.id, { id -> nav.selected = null; core.update { it.copy(selected = id) } }) { manage = true }
+    BoxWithConstraints(Modifier.fillMaxSize()) { val wide = maxWidth; val beside = place != null && set.showMap && (wide >= 600.dp || wide >= 480.dp && wide > maxHeight)
+        /** wenig Höhe, z. B. quer: Kopf der Liste rollt mit */ val low = maxHeight < 480.dp
+        val tabs: @Composable () -> Unit = { PlaceTabs(d.places, place?.id, { id -> nav.selected = null; core.update { it.copy(selected = id) } }, if (beside || low && !set.showMap) 0.dp else 12.dp) { manage = true } }; val inList = beside || low && !set.showMap
+        Column(Modifier.fillMaxSize()) {
+        if (place == null || !inList) tabs()
         if (place == null) Empty(R.ic_location_on, tr(S.places_none), tr(S.places_none_text), tr(S.place_add)) { manage = true }
         else {
             val cache = core.caches[place.id]; val load = core.loads[place.id] ?: Load()
@@ -66,98 +74,129 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             androidx.lifecycle.compose.LifecycleStartEffect(place.id, locate, cache?.at) { val job = if (locate) scope.launch { try { core.relocate() } catch (_: ApiException) {} } else null; onStopOrDispose { job?.cancel() } }
             val all = remember(cache, d.hours, d.hidden, core.official.size, now, from) { cache?.stations.orEmpty().filter { !d.hides(it.id) }.map { Entry(it, distanceKm(place.lat, place.lng, it.lat, it.lng), openInfo(it, d.hours[it.id], core.official[it.id], clockNow, now).open, from?.let { o -> distanceKm(o.lat, o.lng, it.lat, it.lng) }) } }
             val list = remember(all, set) { arrange(all, set) }
+            // Eine Auswahl, die in der Liste nicht mehr vorkommt (anderer Ort, Filter, Kraftstoff), aufheben
+            LaunchedEffect(list, nav.selected) { if (nav.selected != null && list.none { it.s.id == nav.selected }) nav.selected = null }
             // Vergleich immer mit allen geöffneten, auch wenn ein Filter aktiv ist
             val prices = remember(all, set.fuel) { all.filter { it.open }.mapNotNull { it.s.price(set.fuel) } }
+            val list0: @Composable (Modifier, (() -> Unit)?) -> Unit = { m, onMap -> StationList(core, nav, place, list, all, load, now, m, ls, jumped, ordered, low, tabs.takeIf { inList }, onMap, { alarm = true }, { ask = true }) { options = true } }
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                if (maxWidth >= 600.dp && set.showMap) Row { StationMapGuard(core, list, prices, nav, place, 0.dp, Modifier.weight(1f).fillMaxHeight()) {}; StationList(core, nav, place, list, all, load, now, Modifier.width(380.dp).fillMaxHeight(), rememberLazyListState(), {}) { options = true } }
-                else if (!set.showMap) StationList(core, nav, place, list, all, load, now, Modifier.fillMaxSize(), rememberLazyListState(), null) { options = true }
+                if (beside) Row { val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+                    StationMapGuard(core, list, prices, nav, place, top, 0.dp, Modifier.weight(1f).fillMaxHeight()) {}; list0(Modifier.width((wide / 2).coerceIn(300.dp, 420.dp)).fillMaxHeight()) {} }
+                else if (!set.showMap) list0(Modifier.fillMaxSize().padding(horizontal = side(12.dp) - 12.dp), null)
                 else {
-                    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>(); val sheet = remember { Sheet(scope, spec) }; val ls = rememberLazyListState()
-                    val full = constraints.maxHeight.toFloat(); val peek = with(LocalDensity.current) { 150.dp.toPx() }
-                    sheet.layout(listOf(0f, full * .46f, (full - peek).coerceAtLeast(full * .5f)))
+                    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>(); var stop by rememberSaveable { mutableIntStateOf(1) }; val sheet = remember { Sheet(scope, spec).apply { this.stop = stop } }; SideEffect { stop = sheet.stop }
+                    val full = constraints.maxHeight.toFloat(); val peek = with(LocalDensity.current) { 170.dp.toPx() }; val head = with(LocalDensity.current) { 330.dp.toPx() }; val least = with(LocalDensity.current) { 140.dp.toPx() }
+                    // In der Mitte soll neben der Karte wenigstens die erste Tankstelle ganz zu sehen sein
+                    sheet.layout(listOf(0f, minOf(full * .46f, maxOf(full - head, least)), (full - peek).coerceAtLeast(full * .5f)))
+                    // Vorlesehilfen blättern ohne loszulassen: Danach auf die nächste Raste gehen
+                    val touch = androidx.compose.ui.platform.LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+                    LaunchedEffect(sheet) { snapshotFlow { sheet.y }.collectLatest { delay(400); if (touch.isTouchExplorationEnabled) { if (sheet.moving) sheet.settle(0f) else sheet.stop = sheet.stops.indexOfFirst { s -> abs(s - sheet.y) < 1 }.coerceAtLeast(0) } } }
                     val covered = with(LocalDensity.current) { (full - sheet.stops[if (sheet.stop == 0) 1 else sheet.stop]).toDp() }
-                    StationMapGuard(core, list, prices, nav, place, covered, Modifier.fillMaxSize()) { if (sheet.stop == 2) sheet.go(1) }
+                    StationMapGuard(core, list, prices, nav, place, 0.dp, covered, Modifier.fillMaxSize()) { if (sheet.stop == 2) sheet.go(1) }
                     Surface(Modifier.layout { m, c -> val y = sheet.y.roundToInt().coerceAtLeast(0); val p = m.measure(c.copy(minHeight = 0, maxHeight = (c.maxHeight - y).coerceAtLeast(0))); layout(c.maxWidth, c.maxHeight) { p.place(0, y) } }.nestedScroll(sheet.nested),
                         RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), shadowElevation = 6.dp) {
                         Column {
                             val larger = sheet.stop != 0
                             Box(Modifier.fillMaxWidth().draggable(rememberDraggableState { sheet.drag(it) }, Orientation.Vertical, onDragStopped = { sheet.settle(it) })
                                 .clickable(onClickLabel = if (larger) tr(S.list_larger) else tr(S.map_show)) { sheet.go(if (larger) sheet.stop - 1 else 1) }.padding(vertical = 10.dp).semantics { contentDescription = tr(S.list_height) }, Alignment.Center) { Box(Modifier.size(36.dp, 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outline)) }
-                            StationList(core, nav, place, list, all, load, now, Modifier.weight(1f), ls, { if (sheet.stop != 1) sheet.go(1) }) { options = true }
+                            StationList(core, nav, place, list, all, load, now, Modifier.weight(1f), ls, jumped, ordered, low, null, { if (sheet.stop != 1) sheet.go(1) }, { alarm = true }, { ask = true }) { options = true }
                         }
                     }
                 }
             }
             if (options) OptionsSheet(core, place, all) { options = false }
+            if (alarm) AlarmDialog(core, core.data.placeAlarms[place.id], set.fuel, tr(S.alarm_for, place.name), tr(S.cheapest_low), { f -> all.filter { it.open }.mapNotNull { it.s.price(f) }.minOrNull() }, tr(S.alarm_area, place.radius) + if (place.gps) tr(S.alarm_gps) else "", { alarm = false }) { core.setPlaceAlarm(place.id, it) }
+            if (ask) OriginSheet(core) { ask = false }
         }
-    }
+    } }
     if (manage) PlacesSheet(core) { manage = false }
 }
 
-@Composable private fun StationMapGuard(core: Core, list: List<Entry>, prices: List<Int>, nav: Nav, place: Place, bottom: Dp, modifier: Modifier, onPick: () -> Unit) {
+@Composable private fun StationMapGuard(core: Core, list: List<Entry>, prices: List<Int>, nav: Nav, place: Place, top: Dp, bottom: Dp, modifier: Modifier, onPick: () -> Unit) {
     val ok = remember { core.mapStarting() }; if (!ok) return
     DisposableEffect(Unit) { onDispose { core.mapOk() } }
     // Auch ohne Netz (Stil lädt nie) gilt die Karte als heil, wenn sie einige Sekunden läuft oder regulär verlassen wird
     LaunchedEffect(Unit) { delay(8000); core.mapOk() }
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) { onStopOrDispose { core.mapOk() } }
     val c = rememberCoroutineScope()
-    StationMap(list, prices, core.fuel, nav.selected, nav.focus, place, bottom, modifier, { c.launch { delay(3000); core.mapOk() } }) { id -> nav.selected = id; if (id != null) { nav.jump++; onPick() } }
+    StationMap(list, prices, core.fuel, nav.selected, nav.focus, place, top, bottom, modifier, { c.launch { delay(3000); core.mapOk() } }) { id -> nav.selected = id; if (id != null) { nav.jump++; onPick() } }
 }
 
-@Composable private fun PlaceTabs(places: List<Place>, selected: String?, onSelect: (String) -> Unit, onManage: () -> Unit) {
+@Composable private fun PlaceTabs(places: List<Place>, selected: String?, onSelect: (String) -> Unit, /** Seitenrand */ edge: Dp, onManage: () -> Unit) {
     Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         val ls = rememberLazyListState(); LaunchedEffect(selected, places.size) { val i = places.indexOfFirst { it.id == selected }; if (i >= 0) ls.animateScrollToItem(i, -60) }
-        LazyRow(Modifier.weight(1f).selectableGroup(), ls, PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(Modifier.weight(1f).selectableGroup(), ls, PaddingValues(start = edge, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(places.size, { places[it].id }) { i -> val p = places[i]
                 ToggleButton(p.id == selected, { onSelect(p.id) }, Modifier.animateItem().semantics { role = Role.Tab }, colors = toggleColors()) { if (p.gps) { Ic(R.ic_my_location, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)) }; Text(p.name, Modifier.widthIn(max = 180.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) } }
         }
-        FilledTonalIconButton(onManage, modifier = Modifier.padding(horizontal = 8.dp), shapes = IconButtonDefaults.shapes()) { Ic(if (places.isEmpty()) R.ic_add else R.ic_edit, tr(S.places_edit)) }
+        FilledTonalIconButton(onManage, modifier = Modifier.padding(start = 8.dp, end = if (edge > 0.dp) 8.dp else 0.dp), shapes = IconButtonDefaults.shapes()) { Ic(if (places.isEmpty()) R.ic_add else R.ic_edit, tr(S.places_edit)) }
     }
 }
 
-@Composable private fun StationList(core: Core, nav: Nav, place: Place, list: List<Entry>, all: List<Entry>, load: Load, now: Long, modifier: Modifier, ls: LazyListState, /** null = ohne Karte */ showOnMap: (() -> Unit)?, onOptions: () -> Unit) {
+@Composable private fun StationList(core: Core, nav: Nav, place: Place, list: List<Entry>, all: List<Entry>, load: Load, now: Long, modifier: Modifier, ls: LazyListState, jumped: MutableIntState, ordered: MutableState<String>, /** Der Kopf rollt mit */ low: Boolean, /** Reiter der Orte, wenn sie zur Liste gehören */ tabs: (@Composable () -> Unit)?, /** null = ohne Karte */ showOnMap: (() -> Unit)?, onAlarm: () -> Unit, onOrigin: () -> Unit, onOptions: () -> Unit) {
     val set = core.view; val cache = core.caches[place.id]
     val best = list.firstOrNull { it.open && it.s.price(set.fuel) != null }?.let { list.filter { e -> e.open }.mapNotNull { e -> e.s.price(set.fuel) }.minOrNull() }
     val prices = all.filter { it.open }.mapNotNull { it.s.price(set.fuel) }
-    LaunchedEffect(nav.jump) { if (nav.jump > 0) { val i = list.indexOfFirst { it.s.id == nav.selected }; if (i >= 0) ls.animateScrollToItem(i + 1) } }
-    LaunchedEffect(place.id, set.sort, set.fuel) { ls.scrollToItem(0) }
-    var alarm by rememberSaveable(place.id) { mutableStateOf(false) }
-    if (alarm) AlarmDialog(core, core.data.placeAlarms[place.id], set.fuel, tr(S.alarm_for, place.name), tr(S.cheapest_low), { f -> all.filter { it.open }.mapNotNull { it.s.price(f) }.minOrNull() }, tr(S.alarm_area, place.radius) + if (place.gps) tr(S.alarm_gps) else "", { alarm = false }) { core.setPlaceAlarm(place.id, it) }
-    Column(modifier.padding(horizontal = 12.dp)) {
+    // Beim Drehen bleibt die Position erhalten, geblättert wird nur nach einer echten Änderung
+    val order = "${place.id}|${set.sort}|${set.fuel}"
+    LaunchedEffect(nav.jump) { if (nav.jump != jumped.intValue) { jumped.intValue = nav.jump; val i = list.indexOfFirst { it.s.id == nav.selected }; if (i >= 0) ls.animateScrollToItem(i + 1) } }
+    LaunchedEffect(order) { if (order != ordered.value) { val first = ordered.value.isEmpty(); ordered.value = order; if (!first) ls.scrollToItem(0) } }
+    val head: @Composable () -> Unit = {
         FuelChoice(core, Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(when { cache == null -> place.name; core.demo -> tr(S.demo); else -> (if (list.size == 1) tr(S.stations_1) else tr(S.stations_n, list.size)) + if (list.size < all.size) tr(S.of_n, all.size) else "" }, style = MaterialTheme.typography.titleSmall, color = if (core.demo && cache != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Status(load, cache?.at, now, average(prices))
+        Row(verticalAlignment = Alignment.CenterVertically) { val a = core.data.placeAlarms[place.id]
+            val bell: @Composable () -> Unit = { val on = a != null; val desc = if (a == null) tr(S.alarm_for, place.name) else tr(S.alarm_for_at, place.name, a.fuel.label, euro(a.limit))
+                OpenChip(on, if (a == null) tr(S.alarm) else "≤ ${euro(a.limit)}", if (on) R.ic_notifications_active else R.ic_notifications, !core.demo, desc, onAlarm) }
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                if (a != null) bell()
+                Box { var open by remember { mutableStateOf(false) }; val by = tr(when (set.sort) { Sort.PRICE -> S.price; Sort.DISTANCE -> S.distance; Sort.TOTAL -> S.with_trip })
+                    AssistChip({ open = true }, { Text(by, maxLines = 1) }, Modifier.semantics { contentDescription = "${tr(S.sort_by)}: $by"; role = Role.DropdownList }, leadingIcon = { Ic(R.ic_swap_vert, null, Modifier.size(18.dp)) }, trailingIcon = { Ic(R.ic_expand_more, null, Modifier.size(18.dp)) })
+                    DropdownMenu(open, { open = false }) { Sort.entries.forEach { s -> DropdownMenuItem({ Text(s.label) }, { open = false; if (s == Sort.TOTAL && core.origin(place) == null) onOrigin() else core.settings { it.copy(sort = s) } }, Modifier.semantics { selected = s == set.sort }, trailingIcon = { if (s == set.sort) Ic(R.ic_check) }) } } }
+                Chip(set.onlyOpen, tr(S.opened), if (set.onlyOpen) R.ic_check else null) { core.settings { it.copy(onlyOpen = !it.onlyOpen) } }
+                OpenChip(false, tr(S.km_n, place.radius), desc = tr(S.radius_of, place.radius), onClick = onOptions)
+                if (a == null) bell()
+                OpenChip(set.brands.isNotEmpty(), tr(S.brands) + if (set.brands.isEmpty()) "" else " · ${set.brands.size}", onClick = onOptions)
             }
-            IconButton({ alarm = true }, enabled = !core.demo, shapes = IconButtonDefaults.shapes()) { val a = core.data.placeAlarms[place.id]; Ic(if (a == null) R.ic_notifications else R.ic_notifications_active, if (a == null) tr(S.alarm_for, place.name) else tr(S.alarm_for_at, place.name, a.fuel.label, euro(a.limit)), tint = if (a == null) LocalContentColor.current else MaterialTheme.colorScheme.primary) }
-            TextButton(onOptions) { Ic(R.ic_swap_vert, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(when (set.sort) { Sort.PRICE -> tr(S.price); Sort.DISTANCE -> tr(S.distance); Sort.TOTAL -> tr(S.with_trip) } + if (set.onlyOpen || set.brands.isNotEmpty()) tr(S.and_filter) else "") }
             RefreshButton(load.busy) { core.refresh() }
         }
-        if (set.sort == Sort.TOTAL) core.origin(place)?.let { Text(tr(S.trip_from, it.label), Modifier.padding(start = 8.dp, bottom = 8.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        FlowRow(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { val cs = MaterialTheme.colorScheme
+            if (core.demo && cache != null) Pill(tr(S.demo_prices), cs.errorContainer, cs.onErrorContainer)
+            Status(load, cache?.at, now, average(prices), if (cache == null) null else (if (list.size == 1) tr(S.stations_1) else tr(S.stations_n, list.size)) + if (list.size < all.size) tr(S.of_n, all.size) else "") }
+        if (set.sort == Sort.TOTAL) core.origin(place)?.let { Text(tr(S.trip_from, it.label), Modifier.clip(CircleShape).clickable(onClickLabel = tr(S.origin_choose), onClick = onOrigin).padding(horizontal = 8.dp).padding(bottom = 8.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    }
+    // Das beste Angebot hebt sich ab, solange nichts gewählt ist und die Preise frisch sind
+    val top = list.firstOrNull()?.takeIf { it.open && it.s.price(set.fuel) != null && set.sort != Sort.DISTANCE && nav.selected == null && cache != null && now - cache.at < 60 * 60_000 }
+    Column(modifier.then(if (low && tabs != null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier).padding(horizontal = 12.dp)) {
+        if (!low) { tabs?.invoke(); head() }
         LazyColumn(Modifier.weight(1f), ls, PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-            item("kopf") { Column { if (place.id in core.data.placeAlarms) MuteCard(Modifier.padding(bottom = 8.dp)); LoadCard(load, nav, { core.dismiss(place.id) }, (core::force).takeIf { !set.strict }) { core.refresh() }
+            item("kopf") { Column { if (low) { tabs?.invoke(); head() }; if (place.id in core.data.placeAlarms) MuteCard(Modifier.padding(bottom = 8.dp)); LoadCard(load, nav, { core.dismiss(place.id) }, (core::force).takeIf { !set.strict }) { core.refresh() }
                 if (cache == null && !set.auto && load == Load()) Hint(tr(S.hint_manual))
-                if (cache != null && list.isEmpty()) Hint(if (all.isEmpty() && cache.stations.isNotEmpty()) tr(S.none_hidden) else if (all.isEmpty()) tr(S.none_near, place.radius, tr(S.options)) else if (set.onlyOpen || set.brands.isNotEmpty()) tr(S.none_filter) else tr(S.none_fuel, set.fuel.label)) }
+                if (cache != null && list.isEmpty()) Hint(if (all.isEmpty() && cache.stations.isNotEmpty()) tr(S.none_hidden) else if (all.isEmpty()) tr(S.none_near, place.radius) + (if (place.radius < 25) tr(S.none_near_more, place.radius) else "") else if (set.onlyOpen || set.brands.isNotEmpty()) tr(S.none_filter) else tr(S.none_fuel, set.fuel.label)) }
                 if (cache == null && load.busy) Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) { ContainedLoadingIndicator() } }
-            items(list.size, { list[it].s.id }) { i -> val e = list[i]; StationRow(core, e, i, list.size, e.s.id == nav.selected, best, if (e.open) level(e.s.price(set.fuel), prices) else null, average(prices).takeIf { prices.size > 1 }, now, Modifier.animateItem(), if (showOnMap != null) tr(S.on_map) else tr(S.more_prices), { nav.detail = e.s.id }) {
+            items(list.size, { list[it].s.id }) { i -> val e = list[i]; val first = top != null && i == 0; StationRow(core, e, if (first || top == null) i else i - 1, if (first) 1 else if (top != null) list.size - 1 else list.size, first, e.s.id == nav.selected, best, if (e.open) level(e.s.price(set.fuel), prices) else null, average(prices).takeIf { prices.size > 1 }, now, Modifier.animateItem().padding(bottom = if (first) 6.dp else 0.dp), if (showOnMap != null) tr(S.on_map) else tr(S.more_prices), { nav.detail = e.s.id }) {
                 if (showOnMap != null) { nav.selected = e.s.id; nav.focus++; nav.jump++; showOnMap() } else nav.selected = e.s.id.takeIf { it != nav.selected } } }
             if (list.isNotEmpty()) item("quelle") { Source() }
         }
     }
 }
 
-@Composable fun Status(load: Load, at: Long?, now: Long, /** Durchschnitt im Umkreis */ mean: Int? = null) {
+/** Schaltet um */
+@Composable private fun Chip(on: Boolean, text: String, icon: Int? = null, onClick: () -> Unit) = FilterChip(on, onClick, { Text(text, maxLines = 1) }, leadingIcon = icon?.let { { Ic(it, null, Modifier.size(18.dp)) } })
+/** Öffnet etwas; [on] hebt ihn nur hervor */
+@Composable private fun OpenChip(on: Boolean, text: String, icon: Int? = null, enabled: Boolean = true, desc: String? = null, onClick: () -> Unit) { val cs = MaterialTheme.colorScheme
+    AssistChip(onClick, { Text(text, maxLines = 1) }, Modifier.semantics { if (desc != null) contentDescription = desc }, enabled, leadingIcon = icon?.let { { Ic(it, null, Modifier.size(18.dp)) } }, border = if (on) null else AssistChipDefaults.assistChipBorder(enabled),
+        colors = if (on) AssistChipDefaults.assistChipColors(cs.secondaryContainer, cs.onSecondaryContainer, cs.onSecondaryContainer) else AssistChipDefaults.assistChipColors(labelColor = cs.onSurfaceVariant, leadingIconContentColor = cs.onSurfaceVariant)) }
+
+@Composable fun Status(load: Load, at: Long?, now: Long, /** Durchschnitt im Umkreis */ mean: Int? = null, /** steht davor */ lead: String? = null) {
     val left = if (load.waitUntil > 0) seconds(load.waitUntil) else 0
     val old = at != null && now - at > 60 * 60_000
-    Text(when { load.busy -> tr(S.loading); load.waitUntil > 0 -> tr(S.limit_wait, left); at == null || at == 0L -> tr(S.no_prices); else -> tr(S.as_of, stamp(at)) + (if (old) tr(S.outdated) else "") + if (mean != null) " · Ø ${euro(mean)} €" else "" },
+    Text((if (lead != null) "$lead · " else "") + when { load.busy -> tr(S.loading); load.waitUntil > 0 -> tr(S.limit_wait, left); at == null || at == 0L -> tr(S.no_prices); else -> tr(S.as_of, stamp(at)) + (if (old) tr(S.outdated) else "") + if (mean != null) tr(S.mean, euro(mean)) else "" },
         style = MaterialTheme.typography.bodySmall, color = if (old) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 @Composable fun RefreshButton(busy: Boolean, onClick: () -> Unit) = if (busy) Box(Modifier.size(48.dp), Alignment.Center) { LoadingIndicator(Modifier.size(36.dp)) } else IconButton(onClick, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_refresh, tr(S.prices_refresh)) }
 /** Fehler oder überschrittenes Abfragelimit, lässt sich schließen */
 @Composable fun LoadCard(load: Load, nav: Nav, onClose: () -> Unit, /** null: strenges Limit, kein Übergehen */ force: (() -> Unit)?, retry: () -> Unit) {
     if (load.error != null) NoticeCard(load.error, R.ic_cloud_off, onClose) { if (load.badKey) TextButton({ nav.tab = 2; nav.detail = null; nav.keyEdit = true }) { Text(tr(S.key_change)) } else TextButton(retry) { Text(tr(S.retry)) } }
-    else if (load.card && load.waitUntil > 0) { var ask by remember { mutableStateOf(false) }
+    else if (load.card && load.waitUntil > 0) { var ask by remember { mutableStateOf(false) }; OnOpened { ask = false }
         NoticeCard(tr(S.limit_card, seconds(load.waitUntil)), R.ic_schedule, onClose, tr(S.limit_spoken)) { if (force != null) TextButton({ ask = true }) { Text(tr(S.load_anyway)) } }
         if (ask && force != null) AlertDialog({ ask = false }, { TextButton({ ask = false; force() }) { Text(tr(S.load_anyway)) } }, dismissButton = { TextButton({ ask = false }) { Text(tr(S.wait)) } }, icon = { Ic(R.ic_warning) }, title = { Text(tr(S.limit_skip)) },
             text = { Text(tr(S.limit_text)) }) }
@@ -168,35 +207,35 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 @Composable fun Hint(t: String) = Text(t, Modifier.fillMaxWidth().padding(16.dp, 24.dp), MaterialTheme.colorScheme.onSurfaceVariant)
 @Composable fun Source() = Text(tr(S.source), Modifier.padding(16.dp, 12.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
 
-@Composable fun StationRow(core: Core, e: Entry, i: Int, n: Int, selected: Boolean, best: Int?, level: Int?, /** Durchschnitt im Umkreis */ mean: Int?, now: Long, modifier: Modifier, clickLabel: String, onInfo: () -> Unit, onClick: () -> Unit) {
+@Composable fun StationRow(core: Core, e: Entry, i: Int, n: Int, /** bestes Angebot, mit Ersparnis und Route */ top: Boolean, selected: Boolean, best: Int?, level: Int?, /** Durchschnitt im Umkreis */ mean: Int?, now: Long, modifier: Modifier, clickLabel: String, onInfo: () -> Unit, onClick: () -> Unit) {
     val s = e.s; val set = core.view; val cs = MaterialTheme.colorScheme; val p = s.price(set.fuel); val info = remember(s, core.data.hours, core.official[s.id], now) { openInfo(s, core.data.hours[s.id], core.official[s.id], LocalDateTime.now(BERLIN), now) }
     Segment(i, n, modifier.semantics { this.selected = selected; onClick(clickLabel) { onClick(); true } }, onClick, if (selected) cs.secondaryContainer else cs.surfaceContainer) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) { Text(core.data.name(s), Modifier.weight(1f, false), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis); if (core.isFav(s.id)) { Spacer(Modifier.width(4.dp)); Ic(R.ic_star_fill, tr(S.fav), Modifier.size(16.dp), cs.primary) } }
-                Text("${km(e.trip?.takeIf { set.sort == Sort.TOTAL } ?: e.km)} · ${s.streetLine.ifBlank { s.place }}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val clock = LocalDateTime.now(BERLIN); Text(info.label(clock, set.closingSoon) + if (info.own) tr(S.own_time) else "", style = MaterialTheme.typography.bodySmall, color = if (info.open && info.closing(clock, set.closingSoon) == null) cs.onSurfaceVariant else cs.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                val lv = LocalLevels.current
-                Surface(shape = RoundedCornerShape(16.dp), color = level?.let { lv.bg[it] } ?: cs.surfaceContainerHighest, contentColor = level?.let { lv.fg[it] } ?: cs.onSurfaceVariant) { PriceText(p, MaterialTheme.typography.titleLargeEmphasized.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(10.dp, 4.dp)) }
-                if (p != null) Text(when { set.sort == Sort.TOTAL -> tr(S.trip_price, euro(effectivePrice(p, e.trip ?: 0.0, set.liters, set.consumption).roundToInt())); best != null && e.open && p == best -> tr(S.cheapest); best != null && e.open && p > best -> "+${cents(p - best)}"; else -> "" }, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-            }
-            IconButton(onInfo, modifier = Modifier.padding(start = 4.dp).offset(x = 8.dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_info, tr(S.details_of, core.data.name(s)), tint = cs.primary) }
+        PriceRow({
+            PricePill(p, level, top)
+            if (p != null) Text(when { set.sort == Sort.TOTAL -> tr(S.trip_price, euro(effectivePrice(p, e.trip ?: 0.0, set.liters, set.consumption).roundToInt())); best != null && e.open && p == best -> tr(S.cheapest); best != null && e.open && p > best -> "+${cents(p - best)}"; else -> "" }, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+        }, { IconButton(onInfo, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_info, tr(S.details_of, core.data.name(s)), tint = cs.primary) } }) {
+            Row(verticalAlignment = Alignment.CenterVertically) { Text(core.data.name(s), Modifier.weight(1f, false), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis); if (core.isFav(s.id)) { Spacer(Modifier.width(4.dp)); Ic(R.ic_star_fill, tr(S.fav), Modifier.size(16.dp), cs.primary) } }
+            Row { Text(km(e.trip?.takeIf { set.sort == Sort.TOTAL } ?: e.km), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false); Text(" · ${s.streetLine.ifBlank { s.place }}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            val clock = LocalDateTime.now(BERLIN); val calm = info.open && info.closing(clock, set.closingSoon) == null; Text(info.label(clock, set.closingSoon) + if (info.own) tr(S.own_time) else "", style = MaterialTheme.typography.bodySmall, color = if (calm) cs.onSurfaceVariant else cs.error, maxLines = if (calm && !large()) 1 else 2, overflow = TextOverflow.Ellipsis)
         }
-        AnimatedVisibility(selected) { val ctx = androidx.compose.ui.platform.LocalContext.current
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        AnimatedVisibility(top) { Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (set.sort == Sort.TOTAL) tr(S.best_trip) else if (p != null && mean != null) savingText(p, mean, set.liters) else "", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = if (large()) 5 else 2, overflow = TextOverflow.Ellipsis); Spacer(Modifier.width(12.dp)); RouteButton(ctx, s, core.data.name(s)) } }
+        AnimatedVisibility(selected) {
             Column { PriceNotes(s, set, if (e.open) mean else null, now, cs.onSecondaryContainer, Modifier.padding(top = 6.dp))
             Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Fuel.entries.filter { it != set.fuel }.forEach { f -> Column(Modifier.weight(1f)) { Text(f.label, style = MaterialTheme.typography.labelSmall, color = cs.onSecondaryContainer); PriceText(s.price(f), MaterialTheme.typography.titleMedium) } }
-                Button({ navigate(ctx, s, core.data.name(s)) }, colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Ic(R.ic_navigation, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(tr(S.route)) }
-            } } }
+                if (!large()) RouteButton(ctx, s, core.data.name(s))
+            }
+            if (large()) RouteButton(ctx, s, core.data.name(s)) } }
     }
 }
 
+@Composable private fun RouteButton(ctx: android.content.Context, s: Station, name: String) = Button({ navigate(ctx, s, name) }, colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Ic(R.ic_navigation, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(tr(S.route)) }
+
 /** Kraftstoff umschalten (vorübergehend); bei mehreren Fahrzeugen steht das gewählte davor */
 @Composable fun FuelChoice(core: Core, modifier: Modifier) = Row(modifier, verticalAlignment = Alignment.CenterVertically) { CarSwitch(core)
-    Choice(Fuel.entries, core.fuel, { it.label }, Modifier.weight(1f), tr(S.fuel)) { core.pick(it) }
+    Choice(Fuel.entries, core.fuel, { it.label }, Modifier.weight(1f), tr(S.fuel), { it.short }) { core.pick(it) }
 }
 /** Fahrzeug wechseln, erst ab zweien sichtbar */
 @Composable fun CarSwitch(core: Core) { val car = core.data.car; val l = core.data.vehicles
@@ -205,8 +244,8 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             DropdownMenu(open, { open = false }) { l.forEach { v -> DropdownMenuItem({ Text("${v.name} · ${v.fuel.short}") }, { open = false; core.selectVehicle(v.id) }, Modifier.semantics { selected = v.id == car.id }, trailingIcon = { if (v.id == car.id) Ic(R.ic_check) }) } } } }
 }
 /** Ersparnis gegenüber dem Durchschnitt und letzte Preisänderung, soweit bekannt */
-@Composable fun PriceNotes(s: Station, set: Settings, mean: Int?, now: Long, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) { val p = s.price(set.fuel) ?: return; val change = s.changes[set.fuel]
-    if (mean != null || change != null) Column(modifier) { if (mean != null) Text(savingText(p, mean, set.liters), color = color, style = MaterialTheme.typography.bodyMedium); if (change != null) Text("${set.fuel.label}: ${change.text(now)}", color = color, style = MaterialTheme.typography.bodySmall) } }
+@Composable fun PriceNotes(s: Station, set: Settings, mean: Int?, now: Long, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier, /** Ersparnis hervorheben */ strong: Boolean = false) { val p = s.price(set.fuel) ?: return; val change = s.changes[set.fuel]
+    if (mean != null || change != null) Column(modifier) { if (mean != null) Text(savingText(p, mean, set.liters), color = if (strong) MaterialTheme.colorScheme.onSurface else color, style = if (strong) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.bodyMedium); if (change != null) Text("${set.fuel.label}: ${change.text(now)}", color = color, style = MaterialTheme.typography.bodySmall) } }
 
 @Composable fun Empty(icon: Int, title: String, text: String, button: String? = null, onClick: () -> Unit = {}) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
     Surface(Modifier.size(112.dp), MaterialShapes.Cookie9Sided.toShape(), MaterialTheme.colorScheme.primaryContainer) { Box(contentAlignment = Alignment.Center) { Ic(icon, null, Modifier.size(48.dp)) } }
@@ -261,7 +300,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 
 @Composable private fun PlacesSheet(core: Core, onClose: () -> Unit) {
     val state = rememberModalBottomSheetState(true); val scope = rememberCoroutineScope(); val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    var q by rememberSaveable { mutableStateOf("") }; var hits by remember { mutableStateOf<List<Found>>(emptyList()) }; var info by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; var rename by remember { mutableStateOf<Place?>(null) }; var remove by remember { mutableStateOf<Place?>(null) }
+    var q by rememberSaveable { mutableStateOf("") }; var hits by remember { mutableStateOf<List<Found>>(emptyList()) }; var info by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; var rename by rememberSaveable { mutableStateOf<String?>(null) }; var remove by rememberSaveable { mutableStateOf<String?>(null) }
     fun close(id: String) { focus.clearFocus(); scope.launch { state.hide(); onClose() }; core.want(id) }
     fun gps() { val p = core.data.places.firstOrNull { it.gps }; if (p != null) { core.update { it.copy(selected = p.id) }; close(p.id); return }
         busy = true; info = tr(S.locating); scope.launch { try { val (a, b) = core.locate(); close(core.addPlace(tr(S.my_location), a, b, 5, true).id) } catch (e: ApiException) { info = e.message } finally { busy = false } } }
@@ -282,14 +321,14 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                         Segment(i, l.size, Modifier.animateItem(), { core.update { it.copy(selected = p.id) }; close(p.id) }, MaterialTheme.colorScheme.surfaceContainerHigh) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(if (p.gps) R.ic_my_location else R.ic_location_on); Spacer(Modifier.width(16.dp)); Column(Modifier.weight(1f)) { Text(p.name); Text(tr(S.radius_of, p.radius), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             Box { IconButton({ menu = true }) { Ic(R.ic_more_vert, tr(S.options_of, p.name)) }
                                 fun move(by: Int) { menu = false; core.update { d -> d.copy(places = d.places.toMutableList().apply { val a = indexOfFirst { it.id == p.id }; if (a + by in indices) add(a + by, removeAt(a)) }) } }
-                                DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text(tr(S.rename)) }, { menu = false; rename = p }, leadingIcon = { Ic(R.ic_edit) }); if (i > 0) DropdownMenuItem({ Text(tr(S.forward)) }, { move(-1) }, leadingIcon = { Ic(R.ic_arrow_upward) }); if (i < l.lastIndex) DropdownMenuItem({ Text(tr(S.backward)) }, { move(1) }, leadingIcon = { Ic(R.ic_arrow_downward) }); DropdownMenuItem({ Text(tr(S.remove)) }, { menu = false; remove = p }, leadingIcon = { Ic(R.ic_delete) }) } } } } }
+                                DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text(tr(S.rename)) }, { menu = false; rename = p.id }, leadingIcon = { Ic(R.ic_edit) }); if (i > 0) DropdownMenuItem({ Text(tr(S.forward)) }, { move(-1) }, leadingIcon = { Ic(R.ic_arrow_upward) }); if (i < l.lastIndex) DropdownMenuItem({ Text(tr(S.backward)) }, { move(1) }, leadingIcon = { Ic(R.ic_arrow_downward) }); DropdownMenuItem({ Text(tr(S.remove)) }, { menu = false; remove = p.id }, leadingIcon = { Ic(R.ic_delete) }) } } } } }
                     item { Text(tr(S.search_privacy), Modifier.padding(16.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
     }
-    remove?.let { p -> AlertDialog({ remove = null }, { TextButton({ core.removePlace(p.id); remove = null }) { Text(tr(S.remove)) } }, dismissButton = { TextButton({ remove = null }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.remove_q, p.name)) }, text = { Text(tr(S.remove_text) + if (p.id in core.data.placeAlarms) tr(S.remove_alarm) else "") }) }
-    rename?.let { p -> var n by remember(p) { mutableStateOf(p.name) }; AlertDialog({ rename = null }, { TextButton({ core.update { d -> d.copy(places = d.places.map { if (it.id == p.id) it.copy(name = n.trim()) else it }) }; rename = null }, enabled = n.isNotBlank()) { Text(tr(S.save)) } }, dismissButton = { TextButton({ rename = null }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.place_rename)) }, text = { OutlinedTextField(n, { n = it.take(40) }, singleLine = true, label = { Text(tr(S.name)) }) }) }
+    core.data.places.firstOrNull { it.id == remove }?.let { p -> AlertDialog({ remove = null }, { TextButton({ core.removePlace(p.id); remove = null }) { Text(tr(S.remove)) } }, dismissButton = { TextButton({ remove = null }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.remove_q, p.name)) }, text = { Text(tr(S.remove_text) + if (p.id in core.data.placeAlarms) tr(S.remove_alarm) else "") }) }
+    core.data.places.firstOrNull { it.id == rename }?.let { p -> var n by rememberSaveable(p.id) { mutableStateOf(p.name) }; AlertDialog({ rename = null }, { TextButton({ core.update { d -> d.copy(places = d.places.map { if (it.id == p.id) it.copy(name = n.trim()) else it }) }; rename = null }, enabled = n.isNotBlank()) { Text(tr(S.save)) } }, dismissButton = { TextButton({ rename = null }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.place_rename)) }, text = { OutlinedTextField(n, { n = it.take(40) }, singleLine = true, label = { Text(tr(S.name)) }) }) }
 }
 
 /** Einrichtung eines Widgets: Kraftstoff und, bei [places], der Ort */

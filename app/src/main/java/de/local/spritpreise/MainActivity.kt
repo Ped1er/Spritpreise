@@ -6,6 +6,7 @@ import androidx.activity.*
 import androidx.activity.compose.*
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -13,7 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.*
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import de.local.spritpreise.core.*
@@ -22,43 +23,58 @@ import de.local.spritpreise.ui.R
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Ansichtszustand, übersteht Drehen und Designwechsel */
-class Nav : ViewModel() {
-    var tab by mutableIntStateOf(0); var detail by mutableStateOf<String?>(null)
+class Nav(private val kept: SavedStateHandle) : ViewModel() {
+    /** übersteht auch, dass Android die App im Hintergrund beendet */
+    private fun <T> keep(key: String, start: T) = object : kotlin.properties.ReadWriteProperty<Any?, T> { private val s = mutableStateOf(kept.get<T>(key) ?: start)
+        override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>) = s.value
+        override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: T) { s.value = value; kept[key] = value } }
+    var tab by keep("reiter", 0); var detail by keep<String?>("details", null)
     /** gewählte Tankstelle; [jump] zählt hoch, wenn die Liste dorthin blättern soll, [focus], wenn die Karte sie zeigen soll */
-    var selected by mutableStateOf<String?>(null); var jump by mutableIntStateOf(0); var focus by mutableIntStateOf(0); var keyEdit by mutableStateOf(false)
+    var selected by keep<String?>("auswahl", null); var jump by keep("blaettern", 0); var focus by mutableIntStateOf(0); var keyEdit by keep("key", false)
     /** geöffnete Unterseite der Einstellungen */
-    var page by mutableStateOf<Page?>(null)
+    var page: Page? get() = Page.entries.firstOrNull { it.name == pageName }; set(v) { pageName = v?.name }
+    private var pageName by keep<String?>("seite", null)
     /** Der Start-Tab ist schon gewählt */
-    var started = false
+    var started by keep("gestartet", false)
+    /** siehe [LocalOpened] */
+    var opened by keep("geoeffnet", 0)
     val snack = SnackbarHostState()
 }
 
 class MainActivity : ComponentActivity() {
     private val nav: Nav by viewModels()
+    override fun attachBaseContext(c: android.content.Context) { super.attachBaseContext(c); Language.apply(this) }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state); (application as App).relabel(); Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (!nav.started) { nav.started = true; nav.tab = core.data.home }; if (state == null) handle(intent)
         setContent {
             val mode = core.data.settings.theme; val sys = androidx.compose.foundation.isSystemInDarkTheme(); val dark = if (mode == ThemeMode.SYSTEM) sys else mode == ThemeMode.DARK
             LaunchedEffect(dark) { val s = SystemBarStyle.auto(0, 0) { dark }; enableEdgeToEdge(s, s) }
-            AppTheme(mode) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { if (core.key.isBlank()) Welcome(core) else Main(nav) } }
+            AppTheme(mode) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { if (core.key.isBlank()) Welcome(core) else CompositionLocalProvider(LocalOpened provides nav.opened) { Main(nav) } } }
         }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
-    private fun handle(i: Intent) { if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { nav.detail = it }
-        if (i.action == "place") i.getStringExtra("place")?.takeIf { p -> core.data.places.any { it.id == p } }?.let { p -> nav.detail = null; nav.selected = null; nav.tab = 0; core.update { it.copy(selected = p) } } }
+    private fun handle(i: Intent) { if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { nav.detail = it; nav.opened++; nav.keyEdit = false }
+        if (i.action == "place") i.getStringExtra("place")?.takeIf { p -> core.data.places.any { it.id == p } }?.let { p -> nav.detail = null; nav.selected = null; nav.tab = 0; nav.opened++; nav.keyEdit = false; core.update { it.copy(selected = p) } } }
 }
 
 @Composable private fun ComponentActivity.Main(nav: Nav) {
     val core = core; val motion = MaterialTheme.motionScheme
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) { core.foreground(true); onStopOrDispose { core.foreground(false, isChangingConfigurations) } }
     LifecycleResumeEffect(core.data.selected, nav.tab, core.key, core.data.settings.auto) { if (nav.tab < 2) core.show(nav.tab == 1); onPauseOrDispose { } }
+    val trouble = if (core.unsaved) S.unsaved else if (core.damaged) S.damaged else 0
+    LaunchedEffect(trouble) { if (trouble != 0) { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(tr(trouble), withDismissAction = true, duration = SnackbarDuration.Long); core.seen(trouble) } }
     val home = core.data.home; LaunchedEffect(core.data.carTab) { if (nav.tab == 3 && !core.data.carTab) nav.tab = 0 }
     BackHandler(nav.detail == null && nav.tab != home) { nav.tab = home }
     BackHandler(nav.detail == null && nav.tab == 0 && nav.selected != null) { nav.selected = null }
     BackHandler(nav.detail == null && nav.tab == 2 && nav.page != null) { nav.page = null }
+    val rail = windowWidth() >= WIDE; val tabs = listOfNotNull(Triple(tr(S.places), R.ic_map, 0), Triple(tr(S.widget_favs), if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), if (core.data.carTab) Triple(tr(S.car), R.ic_directions_car, 3) else null, Triple(tr(S.settings), R.ic_settings, 2))
+    fun go(n: Int) { if (n == 2) nav.page = null; nav.tab = n }
     Box {
-        Scaffold(Modifier.covered(nav.detail != null), snackbarHost = { if (nav.detail == null) SnackbarHost(nav.snack) }, contentWindowInsets = WindowInsets(0), bottomBar = {
-            ShortNavigationBar { listOfNotNull(Triple(tr(S.places), R.ic_map, 0), Triple(tr(S.widget_favs), if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), if (core.data.carTab) Triple(tr(S.car), R.ic_directions_car, 3) else null, Triple(tr(S.settings), R.ic_settings, 2)).forEach { (t, i, n) -> ShortNavigationBarItem(nav.tab == n, { if (n == 2) nav.page = null; nav.tab = n }, { Ic(i) }, { Text(t) }) } }
+        // Auf breiten Bildschirmen steht die Leiste links, dort fehlt eher Höhe als Breite
+        Row(Modifier.covered(nav.detail != null)) {
+        if (rail) NavigationRail(Modifier.fillMaxHeight(), containerColor = MaterialTheme.colorScheme.surfaceContainer) { Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()), Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) { tabs.forEach { (t, i, n) -> NavigationRailItem(nav.tab == n, { go(n) }, { Ic(i) }, label = { TabName(t) }) } } }
+        Scaffold(Modifier.weight(1f).then(if (rail) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)).windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)) else Modifier), snackbarHost = { if (nav.detail == null) SnackbarHost(nav.snack, Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))) }, contentWindowInsets = WindowInsets(0), bottomBar = {
+            if (!rail) ShortNavigationBar { tabs.forEach { (t, i, n) -> ShortNavigationBarItem(nav.tab == n, { go(n) }, { Ic(i) }, { TabName(t) }) } }
         }) { pad ->
             Box(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize()) {
                 // Bleibt im Hintergrund erhalten, damit Karte und Listenposition nicht verloren gehen
@@ -70,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     (fadeIn(tween(IN, OUT)) + slideInHorizontally(tween(OUT + IN, easing = GLIDE)) { dir * it / SHIFT }) togetherWith (fadeOut(tween(OUT)) + slideOutHorizontally(tween(OUT + IN, easing = GLIDE)) { -dir * it / SHIFT }) using null }, label = "Reiter") { t -> saved.SaveableStateProvider(t) { when (t) {
                     1 -> Surface(Modifier.fillMaxSize()) { FavScreen(core, nav) }; 2 -> Surface(Modifier.fillMaxSize()) { SettingsScreen(core, nav) }; 3 -> Surface(Modifier.fillMaxSize()) { CarScreen(core) }; else -> Box(Modifier.fillMaxSize()) } } }
             }
-        }
+        } }
         var back by remember { mutableFloatStateOf(0f) }
         PredictiveBackHandler(nav.detail != null) { f -> try { f.collect { back = it.progress }; nav.detail = null } catch (_: CancellationException) { back = 0f } }
         AnimatedContent(nav.detail, transitionSpec = { (fadeIn(motion.defaultEffectsSpec()) + slideInHorizontally(motion.defaultSpatialSpec()) { it / 4 }) togetherWith (fadeOut(motion.fastEffectsSpec()) + slideOutHorizontally(motion.defaultSpatialSpec()) { it / 4 }) using null }, label = "Details") { id ->
@@ -81,6 +97,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+/** Beschriftung eines Reiters: wächst nur wenig mit der Schriftgröße, sonst ragen die Namen ineinander */
+@Composable private fun TabName(t: String) { val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale; Text(t, maxLines = 1, softWrap = false, fontSize = 12.sp * minOf(scale, 1.15f) / scale, letterSpacing = 0.sp) }
 /** Reiterwechsel: Dauer von Aus- und Einblenden in ms, Versatz als Bruchteil der Breite */
 private const val OUT = 80; private const val IN = 220; private const val SHIFT = 12
 private val GLIDE = CubicBezierEasing(.05f, .7f, .1f, 1f)

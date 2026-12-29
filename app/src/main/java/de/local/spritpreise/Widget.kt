@@ -31,23 +31,26 @@ suspend fun hasWidget(ctx: Context) = GlanceAppWidgetManager(ctx).let { it.getGl
 private val ONLY = ActionParameters.Key<String>("nur")
 class RefreshAction : ActionCallback { override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) = Refresh.once(context, parameters[ONLY] ?: Core.FAVS) }
 
+@Composable private fun widgetColors() = if (systemColors) GlanceTheme.colors else BRAND
+private val BRAND = androidx.glance.material3.ColorProviders(BRAND_LIGHT, BRAND_DARK)
+
 /** Zeile im Widget: Tankstelle, geöffnet?, Zusatz unter dem Namen */
 private class Line(val s: Station, val open: Boolean, val sub: String)
 
 /** Favoriten */
 class PriceWidget : GlanceAppWidget() {
-    override suspend fun provideGlance(context: Context, id: GlanceId) { val core = context.core; val nr = GlanceAppWidgetManager(context).getAppWidgetId(id); provideContent { GlanceTheme {
+    override suspend fun provideGlance(context: Context, id: GlanceId) { val core = context.core; val nr = GlanceAppWidgetManager(context).getAppWidgetId(id); provideContent { GlanceTheme(widgetColors()) {
         val fuel = core.widgetFuels[nr] ?: core.data.fuel; val lines = lines(core, core.data.favs).sortedWith(compareBy({ it.s.price(fuel) == null }, { !it.open }, { it.s.price(fuel) }))
         Frame(core, fuel, fuel.label, core.data.favs.filter { it.at > 0 }.minOfOrNull { it.at }, Core.FAVS, lines, tr(S.widget_no_favs)) } } }
 }
 
 /** Günstigste geöffnete Tankstellen eines Orts, mit Markenfilter und ausgeblendeten Tankstellen der App */
 class PlaceWidget : GlanceAppWidget() {
-    override suspend fun provideGlance(context: Context, id: GlanceId) { val core = context.core; val nr = GlanceAppWidgetManager(context).getAppWidgetId(id); provideContent { GlanceTheme {
+    override suspend fun provideGlance(context: Context, id: GlanceId) { val core = context.core; val nr = GlanceAppWidgetManager(context).getAppWidgetId(id); provideContent { GlanceTheme(widgetColors()) {
         val set = core.data.settings.copy(fuel = core.widgetFuels[nr] ?: core.data.fuel); val p = core.data.places.firstOrNull { it.id == core.widgets[nr] }; val c = p?.let { core.caches[it.id] }
         val lines = if (p == null || c == null) emptyList() else lines(core, c.stations.filter { !core.data.hides(it.id) }).let { l -> val by = l.associateBy { it.s.id }
             arrange(l.map { Entry(it.s, distanceKm(p.lat, p.lng, it.s.lat, it.s.lng), it.open) }, set.copy(onlyOpen = true, sort = Sort.PRICE)).filter { it.s.price(set.fuel) != null }.take(20).map { e -> by[e.s.id]!!.let { Line(it.s, it.open, "${km(e.km)} · ${it.sub}") } } }
-        Frame(core, set.fuel, if (p == null) tr(S.widget_no_place) else "${p.name} · ${set.fuel.short}", c?.at, p?.id, lines, if (p == null) tr(S.widget_pick_place) else if (c == null) tr(S.widget_no_prices) else tr(S.widget_none_open)) } } }
+        Frame(core, set.fuel, if (p == null) tr(S.widget_no_place) else "${p.name} · ${set.fuel.short}", c?.at, p?.id, lines, if (p == null) tr(S.widget_pick_place) else if (c == null) tr(S.widget_no_prices) else tr(S.widget_none_open), nr.takeIf { p == null }) } } }
 }
 
 private fun lines(core: Core, l: List<Station>): List<Line> { val t = System.currentTimeMillis(); val now = java.time.LocalDateTime.now(BERLIN); val limit = core.data.settings.closingSoon
@@ -56,13 +59,15 @@ private fun lines(core: Core, l: List<Station>): List<Line> { val t = System.cur
         Line(s, i.open, if (!i.open) tr(S.closed) else if (i.closing(now, limit) != null) tr(S.closes_at, clock(i.closes!!.hour * 60 + i.closes.minute)) else s.streetLine) } }
 
 /** [only]: was der Aktualisieren-Knopf lädt, null = ohne Knopf */
-@Composable private fun Frame(core: Core, fuel: Fuel, title: String, at: Long?, only: String?, lines: List<Line>, empty: String) {
+@Composable private fun Frame(core: Core, fuel: Fuel, title: String, at: Long?, only: String?, lines: List<Line>, empty: String, /** Widget ohne gültigen Ort: Tippen öffnet dessen Einrichtung */ setup: Int? = null) {
     val back = core.data.settings.widgets; val ctx = LocalContext.current; val c = GlanceTheme.colors
     // Ohne Hintergrund entscheidet das Hintergrundbild über helle oder dunkle Schrift, wie beim Startbildschirm selbst
-    val ink = when (back) { Backdrop.FULL -> null; Backdrop.TINT -> ColorProvider(Color.White); Backdrop.CLEAR -> ColorProvider(if (darkText(ctx)) Color.Black else Color.White) }
+    val ink = when (back) { Backdrop.FULL -> null; Backdrop.TINT -> ColorProvider(Color.White); Backdrop.CLEAR -> ColorProvider(if (lightWallpaper(ctx)) Color.Black else Color.White) }
     val strong = ink ?: c.onSurface; val weak = ink ?: c.onSurfaceVariant; val accent = ink ?: c.primary
-    val start = Intent(ctx, MainActivity::class.java).apply { if (only != null && only != Core.FAVS) { action = "place"; data = android.net.Uri.parse("place:$only"); putExtra("place", only) } }
-    Column(GlanceModifier.fillMaxSize().appWidgetBackground().then(when (back) { Backdrop.FULL -> GlanceModifier.background(c.widgetBackground); Backdrop.TINT -> GlanceModifier.background(ColorProvider(Color.Black.copy(alpha = .55f))); Backdrop.CLEAR -> GlanceModifier }).cornerRadius(28.dp).padding(16.dp, 12.dp, 16.dp, 8.dp).clickable(actionStartActivity(start))) {
+    val start = if (setup != null) Intent(ctx, WidgetSetup::class.java).setData(android.net.Uri.parse("widget:$setup")).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, setup) else Intent(ctx, MainActivity::class.java).apply { if (only != null && only != Core.FAVS) { action = "place"; data = android.net.Uri.parse("place:$only"); putExtra("place", only) } }
+    // Runde Ecken kennen Widgets erst ab Android 12, davor zeichnet sie eine eingefärbte Form
+    fun fill(p: ColorProvider) = if (systemColors) GlanceModifier.background(p) else GlanceModifier.background(ImageProvider(R.drawable.widget_back), colorFilter = ColorFilter.tint(p))
+    Column(GlanceModifier.fillMaxSize().appWidgetBackground().then(when (back) { Backdrop.FULL -> fill(c.widgetBackground); Backdrop.TINT -> if (systemColors) GlanceModifier.background(ColorProvider(Color.Black.copy(alpha = .55f))) else GlanceModifier.background(ImageProvider(R.drawable.widget_back), alpha = .55f, colorFilter = ColorFilter.tint(ColorProvider(Color.Black))); Backdrop.CLEAR -> GlanceModifier }).cornerRadius(28.dp).padding(16.dp, 12.dp, 16.dp, 8.dp).clickable(actionStartActivity(start))) {
         Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(GlanceModifier.defaultWeight()) {
                 Text(title + if (core.demo) " · Demo" else "", style = TextStyle(accent, 14.sp, FontWeight.Bold), maxLines = 1)
@@ -80,12 +85,11 @@ private fun lines(core: Core, l: List<Station>): List<Line> { val t = System.cur
     }
 }
 
-private fun darkText(ctx: Context) = runCatching { android.app.WallpaperManager.getInstance(ctx).getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)?.let { it.colorHints and android.app.WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0 } }.getOrNull() == true
-
 /** Auswahl von Kraftstoff und Ort beim Hinzufügen eines Widgets und später über dessen Einstellungen */
 class WidgetSetup : ComponentActivity() {
+    override fun attachBaseContext(c: Context) { super.attachBaseContext(c); Language.apply(this) }
     override fun onCreate(state: Bundle?) {
-        super.onCreate(state); (application as App).relabel(); enableEdgeToEdge()
+        super.onCreate(state); (application as App).relabel(); val dark = when (core.data.settings.theme) { ThemeMode.DARK -> true; ThemeMode.LIGHT -> false; else -> resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES }; SystemBarStyle.auto(0, 0) { dark }.let { enableEdgeToEdge(it, it) }
         val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID); val result = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
         setResult(RESULT_CANCELED, result); if (id == AppWidgetManager.INVALID_APPWIDGET_ID) { finish(); return }
         val place = AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.provider?.className == PlaceWidgetReceiver::class.java.name

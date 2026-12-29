@@ -11,8 +11,10 @@ Android-App für aktuelle Spritpreise in Deutschland, ohne Konto, Werbung und Tr
 
 <img src="docs/karte.png" width="240" alt="Karte und Liste der Tankstellen">
 <img src="docs/tankstelle.png" width="240" alt="Detailansicht einer Tankstelle">
+<img src="docs/favoriten.png" width="240" alt="Favoriten mit farbigen Preisen">
+<img src="docs/tankbuch.png" width="240" alt="Tankbuch mit Verbrauch und Kosten">
 
-Die Bilder zeigen den Demo-Modus mit erfundenen Preisen.
+Alle Preise und Einträge auf den Bildern sind erfunden.
 
 ## Funktionen
 
@@ -20,7 +22,7 @@ Die Bilder zeigen den Demo-Modus mit erfundenen Preisen.
 - **Öffnungszeiten:** kommen für alle Tankstellen mit, auf Wunsch mit Hinweis kurz vor Ladenschluss
 - **Durchschnittspreis** im Umkreis, Ersparnis in Euro und letzte Preisänderung je Tankstelle
 - **Fahrzeuge:** auf Wunsch mehrere, jeweils mit Kraftstoff, Tankmenge und Verbrauch, der sich auch aus Kilometerstand und getankten Litern berechnen lässt
-- **Tankbuch:** Tankfüllungen je Fahrzeug mit Verbrauch und Kosten, insgesamt und pro Monat, in einem eigenen, abschaltbaren Tab
+- **Tankbuch:** Tankfüllungen je Fahrzeug mit Verbrauch und Kosten, insgesamt und pro Monat mit Diagramm, in einem eigenen, abschaltbaren Tab
 - **Aktualisierung:** automatisch oder auf Knopfdruck, Orte und Favoriten in der Nähe kommen mit derselben Anfrage mit
 - **Sortierung:** nach Preis, Entfernung oder Preis inklusive Anfahrt ab dem eigenen Standort oder einer Adresse
 - **Widgets:** für Favoriten und für einzelne Orte, mit eigenem Kraftstoff und auf Wunsch transparentem Hintergrund
@@ -39,9 +41,9 @@ Die Preise liefert Tankerkönig. Einen kostenlosen Key gibt es unter [onboarding
 
 ## Technik
 
-Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance. Benötigt Android 15 oder neuer und keine Google-Play-Dienste. Zielgerät ist ein Pixel 9 mit GrapheneOS.
+Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance. Läuft auf Handys und Tablets ab Android 8.0, auch ohne Google-Play-Dienste. Ab Android 12 richten sich die Farben nach dem Hintergrundbild. Entwickelt für ein Pixel 9 mit GrapheneOS.
 
-Beim Bauen entstehen zwei APKs: `arm64-v8a` für Smartphones und `x86_64` für den Emulator.
+Es gibt eine gemeinsame APK für alle Geräte mit ARM-Prozessor (`arm64-v8a` und `armeabi-v7a`), also praktisch alle Handys. Für den Emulator (`x86_64`) wird mit `-Pemulator` gebaut.
 
 ## Installation
 
@@ -58,6 +60,7 @@ Voraussetzungen: JDK 21 und Android SDK 37.
 ./gradlew assembleDebug        # Debug-APK, liegt danach unter app/build/outputs/apk/
 ./gradlew testDebugUnitTest    # Unit-Tests
 ./gradlew assembleRelease      # Release-APK
+./gradlew assembleDebug -Pemulator   # für den Emulator
 ```
 
 Signiert wird das Release-APK nur, wenn `release.jks` und `keystore.properties` im Projektordner liegen. Beide sind geheim und deshalb nicht im Repo. Updates lassen sich nur mit demselben Schlüssel installieren.

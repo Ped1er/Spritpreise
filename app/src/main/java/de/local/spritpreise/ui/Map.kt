@@ -29,12 +29,12 @@ private const val SRC = "tanken"
 private const val SEL = "auswahl"
 private const val AREA = "umkreis"
 
-private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, val closedFg: Int, val selBg: Int, val selFg: Int, val edge: Int, val area: Int)
+private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, val closedFg: Int, val edge: Int, val area: Int)
 
 /** Karte mit Preisschildern. Alle Tankstellen erscheinen als Punkt; Preisschilder weichen sich aus, günstige zuerst. */
-@Composable fun StationMap(entries: List<Entry>, prices: List<Int>, fuel: Fuel, selected: String?, focus: Int, place: Place, bottom: Dp, modifier: Modifier, onReady: () -> Unit, onSelect: (String?) -> Unit) {
+@Composable fun StationMap(entries: List<Entry>, prices: List<Int>, fuel: Fuel, selected: String?, focus: Int, place: Place, /** von der Statusleiste verdeckt */ top: Dp, /** von der Liste verdeckt */ bottom: Dp, modifier: Modifier, onReady: () -> Unit, onSelect: (String?) -> Unit) {
     val ctx = LocalContext.current; val density = LocalDensity.current; val dark = LocalDark.current; val lv = LocalLevels.current; val cs = MaterialTheme.colorScheme
-    val colors = remember(cs, dark) { Colors(lv.bg.map { it.toArgb() }, lv.fg.map { it.toArgb() }, cs.surfaceVariant.toArgb(), cs.onSurfaceVariant.toArgb(), cs.primary.toArgb(), cs.onPrimary.toArgb(), cs.surface.toArgb(), cs.primary.toArgb()) }
+    val colors = remember(cs, dark) { Colors(lv.bg.map { it.toArgb() }, lv.fg.map { it.toArgb() }, cs.surfaceVariant.toArgb(), cs.onSurfaceVariant.toArgb(), cs.surface.toArgb(), cs.primary.toArgb()) }
     val view = remember { MapLibre.getInstance(ctx.applicationContext); MapView(ctx, MapLibreMapOptions.createFromAttributes(ctx).textureMode(true).compassEnabled(false).logoEnabled(false).rotateGesturesEnabled(false).tiltGesturesEnabled(false)
         .camera(org.maplibre.android.camera.CameraPosition.Builder().target(LatLng(place.lat, place.lng)).zoom(11.0).build())).apply { onCreate(null) } }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }; var style by remember { mutableStateOf<Style?>(null) }
@@ -73,9 +73,9 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
     LaunchedEffect(style, entries, prices, fuel, selected, colors) { val s = style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
         fun feature(e: Entry, i: Int, sel: Boolean): Feature {
             val p = e.s.price(fuel); val l = if (e.open) level(p, prices) else null
-            val bg = if (sel) colors.selBg else l?.let { colors.bg[it] } ?: colors.closedBg; val fg = if (sel) colors.selFg else l?.let { colors.fg[it] } ?: colors.closedFg
+            val bg = l?.let { colors.bg[it] } ?: colors.closedBg; val fg = l?.let { colors.fg[it] } ?: colors.closedFg
             val t = p?.let { "%d%s%02d".format(java.util.Locale.ROOT, it / 1000, point, it % 1000 / 10) } ?: "–"; val key = "$t|$bg|$fg|$sel"
-            if (s.getImage(key) == null) s.addImage(key, pill(t, p?.let { "${it % 10}" } ?: "", bg, fg, colors.edge, density.density * if (sel) 1.25f else 1f))
+            if (s.getImage(key) == null) s.addImage(key, pill(t, p?.let { "${it % 10}" } ?: "", bg, fg, if (sel) colors.area else colors.edge, density.density * if (sel) 1.25f else 1f, if (sel) 5 else 3))
             return Feature.fromGeometry(Point.fromLngLat(e.s.lng, e.s.lat)).apply { addStringProperty("id", e.s.id); addStringProperty("bild", key); addStringProperty("farbe", "#%06X".format(bg and 0xFFFFFF)); addNumberProperty("rang", (if (e.open) 0 else 100_000) + (p ?: 50_000) + i / 1000.0) }
         }
         s.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(FeatureCollection.fromFeatures(entries.mapIndexed { i, e -> feature(e, i, false) }))
@@ -88,7 +88,7 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
     // Nur bei Orts- oder Umkreiswechsel und auf Knopfdruck, damit ein selbst gewählter Ausschnitt erhalten bleibt
     LaunchedEffect(map, place.id, place.lat, place.lng, place.radius, fit) { val m = map ?: return@LaunchedEffect; with(density) {
         val b = bottom.roundToPx(); val pad = 12.dp.roundToPx(); val box = LatLngBounds.Builder().includes(ring(place)).build()
-        m.animateCamera(CameraUpdateFactory.newLatLngBounds(box, pad, pad + 16.dp.roundToPx(), pad, b + pad), 450)
+        m.animateCamera(CameraUpdateFactory.newLatLngBounds(box, pad, pad + (16.dp + top).roundToPx(), pad, b + pad), 450)
     } }
     var focused by remember { mutableIntStateOf(focus) }
     var shown by remember { mutableStateOf(selected) }
@@ -100,7 +100,7 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
         // Innenabstand ausdrücklich setzen: Die Karte behält sonst den der letzten Kamerafahrt
         m.animateCamera(CameraUpdateFactory.newCameraPosition(org.maplibre.android.camera.CameraPosition.Builder(m.cameraPosition).target(LatLng(s.lat, s.lng)).zoom(maxOf(m.cameraPosition.zoom, 13.0)).padding(0.0, 0.0, 0.0, with(density) { bottom.toPx() }.toDouble()).build()), 450) }
     Box(modifier) { AndroidView({ view }, Modifier.fillMaxSize())
-        FilledTonalIconButton({ fit++ }, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_zoom_out_map, tr(S.map_fit)) } }
+        FilledTonalIconButton({ fit++ }, modifier = Modifier.align(Alignment.TopEnd).padding(top = top).padding(8.dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_zoom_out_map, tr(S.map_fit)) } }
 }
 
 /** Der dunkle Stil ist fast schwarz: Straßen, Wasser und Ortsnamen besser sichtbar machen. */
@@ -121,12 +121,12 @@ private fun brighten(s: Style) { s.layers.forEach { l ->
 
 private fun ring(p: Place) = (0..72).map { val a = it * PI / 36; LatLng(p.lat + p.radius / 111.32 * cos(a), p.lng + p.radius / (111.32 * cos(Math.toRadians(p.lat))) * sin(a)) }
 
-private fun pill(text: String, sup: String, bg: Int, fg: Int, edge: Int, d: Float): Bitmap {
-    val f = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; textSize = 14 * d; typeface = Typeface.create(Typeface.DEFAULT, 700, false) }; val g = Paint(f).apply { textSize = 9 * d }
-    val w = f.measureText(text) + g.measureText(sup) + 16 * d; val h = 25 * d; val tail = 6 * d; val m = 2 * d
+private fun pill(text: String, sup: String, bg: Int, fg: Int, edge: Int, d: Float, /** Breite des Rands, halb verdeckt */ line: Int): Bitmap {
+    val f = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; textSize = 14 * d; typeface = de.local.spritpreise.boldFont() }; val g = Paint(f).apply { textSize = 9 * d }
+    val w = f.measureText(text) + g.measureText(sup) + 16 * d; val h = 25 * d; val tail = 6 * d; val m = (line + 1) / 2 * d
     val b = Bitmap.createBitmap(ceil(w + 2 * m).toInt(), ceil(h + tail + 2 * m).toInt(), Bitmap.Config.ARGB_8888); val c = Canvas(b)
     val path = Path().apply { addRoundRect(m, m, m + w, m + h, h / 2, h / 2, Path.Direction.CW) }
     path.op(Path().apply { val x = m + w / 2; moveTo(x - 6 * d, m + h - d); lineTo(x + 6 * d, m + h - d); lineTo(x, m + h + tail); close() }, Path.Op.UNION)
-    c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = edge; style = Paint.Style.STROKE; strokeWidth = 3 * d }); c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
+    c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = edge; style = Paint.Style.STROKE; strokeWidth = line * d }); c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
     c.drawText(text, m + 8 * d, m + 17.5f * d, f); c.drawText(sup, m + 8 * d + f.measureText(text), m + 13 * d, g); return b
 }

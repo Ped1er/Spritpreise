@@ -14,6 +14,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.Json
 import java.io.File
+import androidx.core.location.LocationManagerCompat
 import java.time.LocalDateTime
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -43,7 +44,12 @@ class Core(private val ctx: Context) {
         scope.launch(io) { ctx.deleteDatabase("verlauf.db") } // Preisverlauf bis Version 1.1
     }
 
-    var data by mutableStateOf(read("app", AppData.serializer()) ?: AppData()); private set
+    /** Die letzte Änderung ließ sich nicht speichern, z. B. weil der Speicher voll ist */
+    var unsaved by mutableStateOf(false); private set
+    /** Die gespeicherten Daten waren unlesbar; eine Kopie bleibt liegen, bevor neue sie ersetzen */
+    var damaged by mutableStateOf(false); private set
+    fun seen(text: Int) { if (text == S.unsaved) unsaved = false else damaged = false }
+    var data by mutableStateOf(read("app", AppData.serializer()) ?: AppData().also { val f = File(dir, "app.json"); if (f.exists()) { damaged = true; runCatching { f.copyTo(File(dir, "app.defekt.json"), true) } } }); private set
     init { Api.gate.strict = data.settings.strict }
     var key by mutableStateOf(prefs.getString("key", "").orEmpty()); private set
     val demo get() = key == DEMO_KEY
@@ -85,10 +91,12 @@ class Core(private val ctx: Context) {
     // ---- Ausgeblendete Tankstellen ----
     fun hide(s: Station) = update { d -> if (d.hides(s.id)) d else d.copy(hidden = d.hidden + Hidden(s.id, d.name(s), s.address)) }
     fun unhide(id: String) = update { d -> d.copy(hidden = d.hidden.filter { it.id != id }) }
-    /** Durchschnitt der geöffneten Tankstellen in der Umgebung von [s], sofern etwa gleich alt; null, wenn es keinen Vergleich gibt */
-    fun meanAround(s: Station, fuel: Fuel): Int? { val now = LocalDateTime.now(BERLIN); val ms = System.currentTimeMillis()
-        val c = (listOfNotNull(shownPlace?.let { caches[it.id] }) + caches.values).firstOrNull { c -> kotlin.math.abs(c.at - s.at) < HOUR / 2 && c.stations.any { it.id == s.id } } ?: return null
-        return average(c.stations.filter { !data.hides(it.id) && openInfo(it, data.hours[it.id], official[it.id], now, ms).open }.mapNotNull { it.price(fuel) }.takeIf { it.size > 1 }.orEmpty()) }
+    /** Durchschnitt der geöffneten Tankstellen in der Umgebung von [s]; null, wenn es keinen Vergleich gibt */
+    fun meanAround(s: Station, fuel: Fuel): Int? = average(pricesAround(s, fuel))
+    /** Preise der geöffneten Tankstellen in der Umgebung von [s], sofern etwa gleich alt; leer, wenn es keinen Vergleich gibt */
+    fun pricesAround(s: Station, fuel: Fuel): List<Int> { val now = LocalDateTime.now(BERLIN); val ms = System.currentTimeMillis()
+        val c = (listOfNotNull(shownPlace?.let { caches[it.id] }) + caches.values).firstOrNull { c -> kotlin.math.abs(c.at - s.at) < HOUR / 2 && c.stations.any { it.id == s.id } } ?: return emptyList()
+        return c.stations.filter { !data.hides(it.id) && openInfo(it, data.hours[it.id], official[it.id], now, ms).open }.mapNotNull { it.price(fuel) }.takeIf { it.size > 1 }.orEmpty() }
     /** Orte, die auch im Hintergrund aktuell bleiben sollen: mit Alarm oder Widget */
     private fun watched() = data.places.map { it.id }.filter { it in data.placeAlarms || it in widgets.values }
     /** Gibt es im Hintergrund etwas zu tun? */
@@ -98,7 +106,7 @@ class Core(private val ctx: Context) {
     private fun <T> write(name: String, s: KSerializer<T>, v: T) { scope.launch(io) { save(name, s, v) } }
     private fun <T> save(name: String, s: KSerializer<T>, v: T) {
         val f = AtomicFile(File(dir, "$name.json")); val bytes = json.encodeToString(s, v).toByteArray()
-        runCatching { val o = f.startWrite(); try { o.write(bytes); f.finishWrite(o) } catch (e: Exception) { f.failWrite(o) } }
+        val ok = runCatching { val o = f.startWrite(); try { o.write(bytes); f.finishWrite(o) } catch (e: Exception) { f.failWrite(o); throw e } }.isSuccess; if (name == "app") unsaved = !ok
     }
 
     fun update(f: (AppData) -> AppData) {
@@ -107,7 +115,7 @@ class Core(private val ctx: Context) {
         if (new.fuel != old.fuel || new.car?.id != old.car?.id) picked = null
         if (new.settings.strict != old.settings.strict) { Api.gate.strict = new.settings.strict; forced.clear(); start() } // Wartezeiten neu berechnen
         if (new.settings.background != old.settings.background || new.favs.isEmpty() != old.favs.isEmpty() || new.placeAlarms.keys != old.placeAlarms.keys || new.places.size != old.places.size) Refresh.schedule(ctx, this)
-        if (new.favs != old.favs || new.names != old.names || new.settings != old.settings || new.fuel != old.fuel || widgets.isNotEmpty() && (new.places != old.places || new.hours != old.hours || new.hidden != old.hidden)) scope.launch { runCatching { refreshWidget(ctx) } }
+        if (new.favs != old.favs || new.names != old.names || new.settings != old.settings || new.fuel != old.fuel || new.hours != old.hours || widgets.isNotEmpty() && (new.places != old.places || new.hidden != old.hidden)) scope.launch { runCatching { refreshWidget(ctx) } }
     }
     fun settings(f: (Settings) -> Settings) = update { it.copy(settings = f(it.settings)) }
 
@@ -178,7 +186,7 @@ class Core(private val ctx: Context) {
     fun foreground(on: Boolean, rotating: Boolean = false) { visible = on
         // Nach längerer Pause beginnt die App wieder mit dem eigenen Kraftstoff
         if (on) { if (left > 0 && SystemClock.elapsedRealtime() - left > HOUR / 4) picked = null; left = 0 } else if (!rotating) left = SystemClock.elapsedRealtime()
-        if (on && data.settings.widgets != Backdrop.FULL) scope.launch { runCatching { refreshWidget(ctx) } }; if (!on && !rotating) { checked = null; wishes.clear(); forced.clear() } }
+        if (on && (data.settings.widgets != Backdrop.FULL || !de.local.spritpreise.systemColors)) scope.launch { runCatching { refreshWidget(ctx) } }; if (!on && !rotating) { checked = null; wishes.clear(); forced.clear() } }
     /** Ort, der seit dem Öffnen der App oder dem letzten Ortswechsel schon automatisch geprüft wurde */
     private var checked: String? = null
     /** Ansicht geöffnet oder gewechselt: Automatisch lädt nur sie, einmal je Öffnen oder Ortswechsel und nur bei Preisen über 5 Minuten. */
@@ -275,7 +283,7 @@ class Core(private val ctx: Context) {
             running = steps[0]; val shown = viewed; try { fetch(steps[0], rate) } catch (e: ApiException) {
                 if (e.wait > 0) continue
                 // Nicht wiederholen, der nächste Anlass startet neu. Was inzwischen zusätzlich verlangt wurde, kommt noch dran.
-                asks.keys.filter { it in steps[0].places || it == FAVS && steps[0].favs.isNotEmpty() }.forEach { asks.remove(it); wishes -= it; cards -= it; forced -= it; loads[it] = Load(error = e.message, badKey = e.badKey) }
+                asks.keys.filter { it in steps[0].places || it == FAVS && steps[0].favs.isNotEmpty() }.forEach { asks.remove(it); wishes -= it; cards -= it; forced -= it; if (it == FAVS) failed = System.currentTimeMillis(); loads[it] = Load(error = e.message, badKey = e.badKey) }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { viewed?.let { loads[it] = Load(error = tr(S.err_other, "${e.message}")) }; asks.clear(); wishes.clear(); cards.clear(); break } finally { running = null; if (rate == Rate.FORCE) forced.remove(shown) }
             hint?.let { (id, t) -> if (caches[id] != null && loads[id]?.busy != true && duePlaces().none { it.id == id }) { loads[id] = Load(error = t); hint = null } }
         }
@@ -295,7 +303,11 @@ class Core(private val ctx: Context) {
         new.forEach { (id, l) -> if (loads[id] != l) loads[id] = l }
     }
 
-    private suspend fun fetch(s: Step, rate: Rate) {
+    private suspend fun fetch(s: Step, rate: Rate) { load(s, rate); cured() }
+    /** Zeitpunkt der letzten gescheiterten Abfrage der Favoriten: Der Fehler verschwindet erst, wenn alle jünger sind */
+    private var failed = 0L
+    private fun cured() { if (loads[FAVS]?.error != null && data.favs.all { it.at >= failed }) loads.remove(FAVS) }
+    private suspend fun load(s: Step, rate: Rate) {
         if (s.radius == null) { fetchPrices(s.favs.toList(), rate); done(); return }
         val k = key; val found = Api.list(k, s.lat, s.lng, s.radius, rate); if (key != k) return
         val list = found.map { it.first }; learn(found)
@@ -319,8 +331,9 @@ class Core(private val ctx: Context) {
     }
     /** Erfüllte Wünsche streichen */
     private fun done() {
+        // Wurde die Uhr inzwischen zurückgestellt, läge der Wunsch sonst noch in der Zukunft
+        val t = System.currentTimeMillis(); asks.keys.toList().forEach { if (asks[it]!! > t) asks[it] = t - 1000 }
         val p = duePlaces().mapTo(HashSet()) { it.id }; val f = dueFavs().isNotEmpty()
-        if (!f && loads[FAVS]?.error != null) loads.remove(FAVS)
         (asks.keys + cards).toSet().filter { if (it == FAVS) !f else (visible || it in watch) && it !in p }.forEach { asks.remove(it); wishes -= it; cards -= it; forced -= it }
     }
 
@@ -396,8 +409,9 @@ class Core(private val ctx: Context) {
             return if (i?.open == true) s.priced(i.e5, i.e10, i.diesel).copy(isOpen = true, at = now) else if (i?.keep == true) s.copy(isOpen = false, at = now) else s.priced(null, null, null).copy(isOpen = false, at = now) }
         val seen = ids.mapNotNull { station(it)?.let(::merge) }
         update { d -> d.copy(favs = d.favs.map(::merge)) }
-        caches.toMap().forEach { (id, c) -> if (c.stations.any { it.id in ids }) caches[id] = PlaceCache(c.at, c.lat, c.lng, c.radius, c.stations.map(::merge)) }
-        observed(seen)
+        caches.toMap().forEach { (id, c) -> if (c.stations.any { it.id in ids }) { val n = PlaceCache(c.at, c.lat, c.lng, c.radius, c.stations.map(::merge)); caches[id] = n; write("ort_$id", PlaceCache.serializer(), n) } }
+        if (widgets.isNotEmpty()) scope.launch { runCatching { refreshWidget(ctx) } }
+        cured(); observed(seen)
     }
 
     /** jüngster bekannter Stand einer Tankstelle */
@@ -413,6 +427,7 @@ class Core(private val ctx: Context) {
         stopLoading(); caches.keys.toList().forEach(::dropCache)
         // Preise neu abfragen statt alte (oder Demo-)Preise als aktuell zu zeigen
         update { b.data.copy(webs = b.data.webs.filterValues { webAddress(it) == it }, favs = b.data.favs.map { it.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0, changes = emptyMap()) }) }; Refresh.schedule(ctx, this)
+        damaged = false; withContext(io) { }; if (unsaved) throw ApiException(tr(S.unsaved)) // Schreibvorgang abwarten
     }
     private fun valid(d: AppData): Boolean {
         fun uuid(s: String) = s.length == 36 && runCatching { UUID.fromString(s) }.isSuccess
@@ -434,8 +449,8 @@ class Core(private val ctx: Context) {
     suspend fun locate(): Pair<Double, Double> {
         if (!mayLocate()) throw ApiException(tr(S.gps_denied))
         val m = ctx.getSystemService(LocationManager::class.java)
-        if (!m.isLocationEnabled) throw ApiException(tr(S.gps_off))
-        val use = listOf(LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in m.allProviders && m.isProviderEnabled(it) }
+        if (!LocationManagerCompat.isLocationEnabled(m)) throw ApiException(tr(S.gps_off))
+        val use = listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in m.allProviders && m.isProviderEnabled(it) }
         val last = use.mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.elapsedRealtimeNanos }
         val fresh = last?.takeIf { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 60_000_000_000 }
         // Alle Quellen gleichzeitig fragen, die erste Antwort gewinnt (ohne Netzwerkortung bleibt nur GPS)
@@ -452,7 +467,7 @@ class Core(private val ctx: Context) {
     @SuppressLint("MissingPermission")
     private suspend fun one(m: LocationManager, p: String): Location? = suspendCancellableCoroutine { c ->
         val s = CancellationSignal(); c.invokeOnCancellation { s.cancel() }
-        try { m.getCurrentLocation(p, s, ctx.mainExecutor) { if (c.isActive) c.resume(it) } } catch (e: Exception) { if (c.isActive) c.resume(null) }
+        try { LocationManagerCompat.getCurrentLocation(m, p, s, androidx.core.content.ContextCompat.getMainExecutor(ctx)) { if (c.isActive) c.resume(it) } } catch (e: Exception) { if (c.isActive) c.resume(null) }
     }
 
     /** Stürzt die Kartenbibliothek beim Start wiederholt ab, wird sie ausgeschaltet statt die App unbenutzbar zu machen. */
