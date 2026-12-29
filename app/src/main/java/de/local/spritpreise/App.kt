@@ -6,7 +6,7 @@ import android.content.*
 import android.content.pm.PackageManager
 import androidx.work.*
 import de.local.spritpreise.core.*
-import de.local.spritpreise.data.Core
+import de.local.spritpreise.data.*
 import de.local.spritpreise.ui.euro
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -23,7 +23,7 @@ val Context.core get() = (applicationContext as App).core
 /** Fragt die Favoriten ab: regelmäßig nur nach ausdrücklichem Einschalten, sonst einmalig über das Widget. */
 class Refresh(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result {
-        val ok = applicationContext.core.refreshFavs(force = true)
+        val ok = applicationContext.core.refreshFavs()
         runCatching { refreshWidget(applicationContext) }
         return if (ok || runAttemptCount >= 2) Result.success() else Result.retry()
     }

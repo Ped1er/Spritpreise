@@ -19,17 +19,14 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import de.local.spritpreise.core.*
 import de.local.spritpreise.ui.*
 import de.local.spritpreise.ui.R
-import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Ansichtszustand, übersteht Drehen und Designwechsel */
 class Nav : ViewModel() {
     var tab by mutableIntStateOf(0); var detail by mutableStateOf<String?>(null)
-    /** auf der Karte gewählte Tankstelle; [jump] zählt hoch, wenn die Liste dorthin blättern soll */
-    var selected by mutableStateOf<String?>(null); var jump by mutableIntStateOf(0); var keyEdit by mutableStateOf(false)
+    /** gewählte Tankstelle; [jump] zählt hoch, wenn die Liste dorthin blättern soll, [focus], wenn die Karte sie zeigen soll */
+    var selected by mutableStateOf<String?>(null); var jump by mutableIntStateOf(0); var focus by mutableIntStateOf(0); var keyEdit by mutableStateOf(false)
     val snack = SnackbarHostState()
-    /** zuletzt gezeigte Kurven, damit die Favoriten beim Öffnen nicht nachträglich wachsen */
-    val sparks = HashMap<Pair<String, Fuel>, List<Seg>>()
 }
 
 class MainActivity : ComponentActivity() {
@@ -47,8 +44,9 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun ComponentActivity.Main(nav: Nav) {
-    val core = core; val scope = rememberCoroutineScope(); val motion = MaterialTheme.motionScheme
-    LifecycleResumeEffect(core.data.selected, nav.tab) { if (nav.tab == 0) core.data.selected?.let { core.refreshPlace(it) } else if (nav.tab == 1) scope.launch { core.refreshFavs(false) }; onPauseOrDispose { } }
+    val core = core; val motion = MaterialTheme.motionScheme
+    androidx.lifecycle.compose.LifecycleStartEffect(Unit) { core.foreground(true); onStopOrDispose { core.foreground(false) } }
+    LifecycleResumeEffect(core.data.selected, nav.tab, core.key, core.data.settings.auto) { core.show(nav.tab == 1); onPauseOrDispose { } }
     BackHandler(nav.detail == null && nav.tab != 0) { nav.tab = 0 }
     BackHandler(nav.detail == null && nav.tab == 0 && nav.selected != null) { nav.selected = null }
     Box {

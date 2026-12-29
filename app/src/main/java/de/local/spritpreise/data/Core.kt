@@ -11,7 +11,6 @@ import androidx.compose.runtime.*
 import de.local.spritpreise.*
 import de.local.spritpreise.core.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -20,13 +19,13 @@ import java.util.UUID
 import kotlin.coroutines.resume
 
 @Serializable class PlaceCache(val at: Long, val lat: Double, val lng: Double, val radius: Int, val stations: List<Station>)
-@Serializable private class Backup(val format: String, val data: AppData, val history: List<List<String>> = emptyList())
+@Serializable private class Backup(val format: String, val data: AppData)
 
 /** Ladezustand eines Orts oder der Favoriten */
-data class Load(val busy: Boolean = false, val error: String? = null, /** Limit erreicht: automatischer Start zu diesem Zeitpunkt */ val waitUntil: Long = 0, val badKey: Boolean = false)
+data class Load(val busy: Boolean = false, val error: String? = null, /** Limit erreicht: automatischer Start zu diesem Zeitpunkt */ val waitUntil: Long = 0, val badKey: Boolean = false, /** Limit als Fehlerkarte zeigen, nicht nur in der Statuszeile */ val card: Boolean = false)
 
 const val FRESH = 5 * 60_000L
-private const val MIN_GAP = 60_000L
+const val MIN_GAP = 60_000L
 
 /** Gesamter App-Zustand. Compose-Zustände werden nur auf dem Hauptthread geändert, Dateien nur auf [io]. */
 class Core(private val ctx: Context) {
@@ -35,10 +34,11 @@ class Core(private val ctx: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val dir = File(ctx.filesDir, "daten").apply { mkdirs() }
     private val prefs = ctx.getSharedPreferences("zugang", Context.MODE_PRIVATE)
-    val db = Db(ctx)
-    private val gate = RateGate(3, 60_000)
-    private var pruned = 0L
-    private val favLock = Mutex()
+
+    init {
+        Api.gate = RateGate(MIN_GAP, prefs.getLong("abfrage", -1).takeIf { it >= 0 }) { t -> prefs.edit().putLong("abfrage", t ?: -1).apply() }
+        scope.launch(io) { ctx.deleteDatabase("verlauf.db") } // Preisverlauf bis Version 1.1
+    }
 
     var data by mutableStateOf(read("app", AppData.serializer()) ?: AppData()); private set
     var key by mutableStateOf(prefs.getString("key", "").orEmpty()); private set
@@ -46,9 +46,6 @@ class Core(private val ctx: Context) {
     val official = mutableStateMapOf<String, Official>().apply { read("zeiten", serializer<Map<String, Official>>())?.let(::putAll) }
     val caches = mutableStateMapOf<String, PlaceCache>().apply { data.places.forEach { p -> read("ort_${p.id}", PlaceCache.serializer())?.let { put(p.id, it) } } }
     val loads = mutableStateMapOf<String, Load>()
-    private val jobs = HashMap<String, Job>()
-    /** wächst mit jeder Aufzeichnung, damit offene Diagramme neu laden */
-    var historyVersion by mutableIntStateOf(0); private set
 
     private fun <T> read(name: String, s: KSerializer<T>): T? = runCatching { json.decodeFromString(s, AtomicFile(File(dir, "$name.json")).readFully().decodeToString()) }.getOrNull()
     private fun <T> write(name: String, s: KSerializer<T>, v: T) { scope.launch(io) { save(name, s, v) } }
@@ -67,12 +64,14 @@ class Core(private val ctx: Context) {
 
     fun changeKey(k: String) {
         val wasDemo = demo; key = k.trim(); prefs.edit().putString("key", key).apply()
+        stopLoading()
         if (wasDemo != demo) { // erfundene Demo-Preise nie mit echten mischen
-            jobs.values.forEach { it.cancel() }; jobs.clear(); caches.keys.toList().forEach(::dropCache); loads.clear()
+            caches.keys.toList().forEach(::dropCache)
             update { d -> d.copy(favs = d.favs.map { it.copy(e5 = null, e10 = null, diesel = null, at = 0) }) }
-        } else loads.keys.toList().forEach { loads.remove(it) }
+        }
         Refresh.schedule(ctx, this)
     }
+    private fun stopLoading() { sync?.cancel(); sync = null; asks.clear(); cards.clear(); loads.clear() }
     private fun dropCache(id: String) { caches.remove(id); scope.launch(io) { AtomicFile(File(dir, "ort_$id.json")).delete() } }
 
     // ---- Orte ----
@@ -83,46 +82,149 @@ class Core(private val ctx: Context) {
     }
     fun changePlace(p: Place) { val old = data.places.firstOrNull { it.id == p.id } ?: return
         update { d -> d.copy(places = d.places.map { if (it.id == p.id) p else it }) }
-        if (old.radius != p.radius) refreshPlace(p.id, force = true) }
+        if (old.radius != p.radius) { asks[p.id] = System.currentTimeMillis(); limitCard(); start() } }
     fun removePlace(id: String) {
-        jobs.remove(id)?.cancel(); loads.remove(id); dropCache(id)
+        asks.remove(id); cards -= id; loads.remove(id); dropCache(id)
         update { d -> val i = d.places.indexOfFirst { it.id == id }; val l = d.places.filter { it.id != id }; d.copy(places = l, selected = if (d.selected == id) l.getOrNull(i.coerceIn(0, maxOf(0, l.size - 1)))?.id else d.selected) }
     }
 
-    /** Lädt einen Ort. Ohne [force] nur, wenn die Daten älter als 5 Minuten sind; auch mit [force] höchstens einmal pro Minute. */
-    fun refreshPlace(id: String, force: Boolean = false) {
-        if (key.isBlank() || jobs[id]?.isActive == true) return
-        fun need(): Boolean { val p = data.places.firstOrNull { it.id == id } ?: return false; val c = caches[id] ?: return true; val age = System.currentTimeMillis() - c.at
-            return age < 0 || c.radius != p.radius || age >= if (force) MIN_GAP else FRESH }
-        if (!need()) return
-        jobs[id] = scope.launch {
-            try {
-                while (true) { // Limit eingehalten: warten und dann automatisch laden
-                    val wait = gate.take(SystemClock.elapsedRealtime()); if (wait == 0L) break
-                    loads[id] = Load(waitUntil = System.currentTimeMillis() + wait); delay(wait + 50)
-                    // Wer inzwischen einen anderen Ort ansieht, braucht diese Abfrage nicht mehr
-                    if (data.selected != id) { loads.remove(id); return@launch }
-                }
-                loads[id] = Load(busy = true)
-                var p = data.places.firstOrNull { it.id == id } ?: return@launch
-                var hint: String? = null
-                if (p.gps) try { val l = locate(); p = p.copy(lat = l.first, lng = l.second); update { d -> d.copy(places = d.places.map { if (it.id == id) p.copy(name = it.name, radius = it.radius) else it }) } } catch (e: ApiException) { hint = "${e.message} Gezeigt wird die Umgebung der letzten bekannten Position." }
-                val list = Api.list(key, p.lat, p.lng, p.radius); val now = System.currentTimeMillis()
-                val c = PlaceCache(now, p.lat, p.lng, p.radius, list); caches[id] = c; write("ort_$id", PlaceCache.serializer(), c)
-                val new = list.associateBy { it.id }; update { d -> d.copy(favs = d.favs.map { f -> new[f.id]?.takeIf { it.at >= f.at } ?: f }) }
-                if (hint == null) loads.remove(id) else loads[id] = Load(error = hint); observed(list)
-                // Umkreis während des Ladens geändert: noch einmal mit dem neuen Wert
-                if (data.places.any { it.id == id && it.radius != p.radius }) scope.launch { jobs[id]?.join(); refreshPlace(id, force = true) }
-            } catch (e: ApiException) { loads[id] = Load(error = e.message, badKey = e.badKey) }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { loads[id] = Load(error = "Unerwarteter Fehler: ${e.message}") }
+    // ---- Abfragelimit ----
+    /** Führt [block] aus; ist das Limit erreicht, meldet [onWait] den Zeitpunkt des nächsten Versuchs (true beim ersten Warten) und es geht dann von selbst weiter. Hat Vorrang vor [sync]. */
+    suspend fun <T> patient(onWait: (Long, Boolean) -> Unit, block: suspend () -> T): T {
+        var first = true
+        while (true) try { return block() } catch (e: ApiException) {
+            if (e.wait == 0L) throw e
+            onWait(System.currentTimeMillis() + e.wait, first); first = false
+            urgent++; try { delay(e.wait + 50) } finally { urgent-- }
         }
     }
 
-    /** Neue Preise in den Verlauf schreiben und Alarme prüfen */
-    internal suspend fun observed(list: List<Station>) {
+    // ---- Preise aller Orte und Favoriten ----
+    private var sync: Job? = null
+    /** wartende Abfragen der Detailseite und Key-Prüfung */
+    private var urgent = 0
+    /** laufende Hintergrundabfragen (Widget, Preisalarm) */
+    private var workers = 0
+    private var visible = false; private var favsFirst = false
+    /** Ausdrücklich verlangt: Orts-ID oder [FAVS] und der Zeitpunkt, nach dem die Preise abgefragt sein müssen */
+    private val asks = HashMap<String, Long>()
+    /** Hier zeigt eine Karte das erreichte Limit */
+    private val cards = HashSet<String>()
+    private val viewed get() = if (favsFirst) FAVS else shownPlace?.id
+    /** zuletzt gewählter Ort, bleibt über Neustarts erhalten */
+    private val shownPlace get() = data.places.firstOrNull { it.id == data.selected } ?: data.places.firstOrNull()
+
+    /** App im Vordergrund? Nur dann werden Orte abgefragt. */
+    fun foreground(on: Boolean) { visible = on }
+    /** Ansicht geöffnet oder gewechselt: Was sie zeigt, kommt zuerst dran. */
+    fun show(favs: Boolean) { favsFirst = favs; since = System.currentTimeMillis(); if (data.settings.auto && viewed.let { it != null && it != FAVS && caches[it] == null }) limitCard(); start() }
+    /** Nutzer hat einen Ort hinzugefügt oder ausgewählt, zu dem es noch keine Preise gibt */
+    fun want(id: String) { if (caches[id] == null) { asks[id] = System.currentTimeMillis(); if (Api.gate.peek(SystemClock.elapsedRealtime()) > 0) cards += id }; start() }
+    /** Aktualisieren-Knopf: die gezeigte Ansicht sofort, alles andere nur, wenn es älter als 5 Minuten ist */
+    fun refreshAll() {
+        val now = System.currentTimeMillis(); val v = viewed
+        if (v != null && loads[v]?.busy == true) return
+        data.places.forEach { p -> asks[p.id] = if (p.id == v) now else maxOf(asks[p.id] ?: 0, now - FRESH) }
+        asks[FAVS] = if (v == FAVS) now else maxOf(asks[FAVS] ?: 0, now - FRESH)
+        limitCard(); start()
+    }
+    /** Favoriten im Hintergrund, true bei Erfolg */
+    suspend fun refreshFavs(): Boolean = withContext(Dispatchers.Main.immediate) {
+        asks[FAVS] = maxOf(asks[FAVS] ?: 0, System.currentTimeMillis() - MIN_GAP); workers++
+        try { start(); sync?.join() } finally { workers-- }
+        asks[FAVS] == null && loads[FAVS]?.error == null
+    }
+    private fun limitCard() { val v = viewed; if (v != null && Api.gate.peek(SystemClock.elapsedRealtime()) > 0) cards += v }
+    /** Karte schließen; eine wartende Abfrage läuft weiter. Ein Fehler betrifft alles, was mit abgefragt werden sollte. */
+    fun dismiss(id: String) { cards -= id; val l = loads[id] ?: return; if (l.waitUntil > 0) loads[id] = l.copy(card = false) else if (l.error != null) loads.keys.filter { loads[it]?.error == l.error }.forEach(loads::remove) }
+
+    /** Beginn des Durchlaufs: Was seitdem geladen wurde, gilt bis zu dessen Ende als aktuell, sonst liefe er bei vielen Orten endlos im Kreis. */
+    private var since = 0L
+    private fun fresh(at: Long) = at in since - FRESH..System.currentTimeMillis()
+    private fun auto() = visible && data.settings.auto
+    private fun duePlaces(): List<Place> = if (!visible) emptyList() else data.places.filter { p -> val c = caches[p.id]; val ask = asks[p.id]
+        val moved = c == null || c.radius != p.radius || distanceKm(c.lat, c.lng, p.lat, p.lng) > .3
+        ask != null && (moved || c!!.at <= ask) || auto() && (moved || !fresh(c!!.at))
+    }.sortedBy { it.id != shownPlace?.id }
+    private fun dueFavs(): List<Station> { val ask = asks[FAVS]; return data.favs.filter { ask != null && it.at <= ask || auto() && !fresh(it.at) }.sortedBy { it.at } }
+
+    /** Was ansteht, wird bei jedem Aufruf neu bestimmt: Ortswechsel und inzwischen Geladenes zählen sofort. */
+    private fun start() {
+        if (key.isBlank()) return
+        if (sync?.isActive == true) { if (pausedUntil > 0) announce(steps(), pausedUntil); return }
+        sync = scope.launch { try { run() } finally { if (sync === coroutineContext[Job] || sync == null) idle() } }
+    }
+    /** Favoriten, die eine Umkreissuche nicht mehr geliefert hat */
+    private val missing = HashSet<String>()
+    private fun steps() = plan(duePlaces(), dueFavs(), favsFirst, missing)
+    /** Ende der laufenden Wartezeit, 0 = es wird nicht gewartet */
+    private var pausedUntil = 0L
+
+    private suspend fun run() = coroutineScope {
+        var located = false; var locating: Job? = null; var hint: Pair<String, String>? = null
+        suspend fun position(id: String): Boolean = try { val (a, b) = locate(); data.places.firstOrNull { it.id == id }?.let { if (distanceKm(it.lat, it.lng, a, b) > .3) asks[id] = System.currentTimeMillis() }; update { d -> d.copy(places = d.places.map { if (it.id == id) it.copy(lat = a, lng = b) else it }) }; true } catch (e: ApiException) { if (visible && shownPlace?.id == id) hint = id to "${e.message} Gezeigt wird die Umgebung der letzten bekannten Position."; false }
+        missing.clear(); since = System.currentTimeMillis()
+        while (true) {
+            // Eigenen Standort einmal je Durchlauf bestimmen; andere Orte warten nicht darauf
+            val gps = duePlaces().firstOrNull { it.gps }
+            if (gps != null && !located) { located = true; locating = launch { position(gps.id) } }
+            if (gps != null && locating?.isActive == true && viewed == gps.id) { announce(steps(), 0); withTimeoutOrNull(1000) { locating.join() }; continue }
+            val steps = steps()
+            if (steps.isEmpty()) { if (visible && locating?.isActive == true) { locating.join(); continue }; done(); break }
+            val wait = Api.gate.peek(SystemClock.elapsedRealtime())
+            if (wait > 0 || urgent > 0) {
+                pausedUntil = System.currentTimeMillis() + maxOf(wait, 300); announce(steps, pausedUntil)
+                try { delay(maxOf(wait, 300) + 100) } finally { pausedUntil = 0 }
+                if (!visible && workers == 0) break
+                continue
+            }
+            announce(steps, 0)
+            try { fetch(steps[0]) } catch (e: ApiException) {
+                if (e.wait > 0) continue
+                // Nicht weiter versuchen: Der nächste Anlass startet neu
+                val ids = steps.flatMapTo(HashSet()) { it.places + if (it.favs.isEmpty()) emptySet() else setOf(FAVS) }
+                ids.forEach { asks.remove(it); cards -= it; loads[it] = Load(error = e.message, badKey = e.badKey) }; break
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { viewed?.let { loads[it] = Load(error = "Unerwarteter Fehler: ${e.message}") }; asks.clear(); cards.clear(); break }
+            hint?.let { (id, t) -> if (caches[id] != null && loads[id]?.busy != true && duePlaces().none { it.id == id }) { loads[id] = Load(error = t); hint = null } }
+        }
+        locating?.cancel()
+        hint?.let { (id, t) -> if (loads[id]?.error == null && caches[id] != null) loads[id] = Load(error = t) }
+    }
+    /** Nichts mehr unterwegs: Warteanzeigen entfernen, Fehler bleiben stehen */
+    private fun idle() { pausedUntil = 0; loads.keys.filter { loads[it]?.error == null }.forEach(loads::remove) }
+
+    /** Ladezustand für alles Anstehende: Schritt n ist n Minuten nach dem ersten dran. [until] 0 = der erste Schritt läuft jetzt. */
+    private fun announce(steps: List<Step>, until: Long) {
+        val new = HashMap<String, Load>()
+        steps.forEachIndexed { n, s -> (s.places + if (s.favs.isEmpty()) emptySet() else setOf(FAVS)).forEach { id ->
+            // Bei mehreren Schritten zählt für die Favoriten der letzte, weil erst dann alle aktuell sind
+            new[id] = if (until == 0L && n == 0) Load(busy = true) else Load(waitUntil = (if (until == 0L) System.currentTimeMillis() else until) + n * (MIN_GAP + 1000), card = id in cards) } }
+        loads.keys.filter { it !in new && loads[it]?.error == null }.forEach { loads.remove(it); cards -= it }
+        new.forEach { (id, l) -> if (loads[id] != l) loads[id] = l }
+    }
+
+    private suspend fun fetch(s: Step) {
+        if (s.radius == null) { fetchPrices(s.favs.toList()); done(); return }
+        val k = key; val list = Api.list(k, s.lat, s.lng, s.radius); if (key != k) return
+        val now = System.currentTimeMillis()
+        // Auch Orte übernehmen, die nur nebenbei vollständig im Kreis liegen
+        for (p in data.places) if (s.covers(p)) {
+            val c = PlaceCache(now, p.lat, p.lng, p.radius, list.filter { distanceKm(p.lat, p.lng, it.lat, it.lng) <= p.radius }.sortedBy { distanceKm(p.lat, p.lng, it.lat, it.lng) })
+            caches[p.id] = c; write("ort_${p.id}", PlaceCache.serializer(), c); loads.remove(p.id) }
+        val new = list.associateBy { it.id }; missing += s.favs - new.keys
+        update { d -> d.copy(favs = d.favs.map { f -> new[f.id] ?: f }) }
+        done(); observed(list)
+    }
+    /** Erfüllte Wünsche streichen */
+    private fun done() {
+        val p = duePlaces().mapTo(HashSet()) { it.id }; val f = dueFavs().isNotEmpty()
+        if (!f && loads[FAVS]?.error != null) loads.remove(FAVS)
+        (asks.keys + cards).toSet().filter { if (it == FAVS) !f else visible && it !in p }.forEach { asks.remove(it); cards -= it }
+    }
+
+    /** Alarme mit neuen Preisen prüfen */
+    internal fun observed(list: List<Station>) {
         if (demo) return
-        withContext(io) { runCatching { db.record(list); val now = System.currentTimeMillis(); if (now - pruned > DAY) { db.prune(data.favs.map { it.id }, now); pruned = now } } }; historyVersion++
         if (!mayNotify(ctx)) return // sonst wäre der Alarm verbraucht, ohne dass jemand ihn sieht
         val now = LocalDateTime.now(BERLIN); val hits = mutableListOf<Pair<Station, Alarm>>(); val by = list.associateBy { it.id }
         update { d -> d.copy(alarms = d.alarms.mapValues { (id, a) -> val s = by[id]?.takeIf { it.isOpen && d.hours[id]?.at(now)?.open != false } ?: return@mapValues a; val (n, hit) = a.check(s.price(a.fuel)); if (hit) hits += s to a; n }) }
@@ -134,59 +236,45 @@ class Core(private val ctx: Context) {
     fun toggleFav(s: Station) = update { d -> if (d.favs.any { it.id == s.id }) d.copy(favs = d.favs.filter { it.id != s.id }, alarms = d.alarms - s.id) else d.copy(favs = d.favs + s) }
     fun setAlarm(s: Station, a: Alarm?) = update { d -> d.copy(alarms = if (a == null) d.alarms - s.id else d.alarms + (s.id to a), favs = if (a != null && d.favs.none { it.id == s.id }) d.favs + s else d.favs) }
 
-    /** true, wenn es nichts zu tun gab oder die Abfrage gelang. Läuft im App-Scope, damit ein Reiterwechsel nichts halb Fertiges hinterlässt. */
-    suspend fun refreshFavs(force: Boolean): Boolean = scope.async { favLock.withLock {
-        val ids = data.favs.map { it.id }; if (ids.isEmpty() || key.isBlank()) return@withLock true
-        val age = System.currentTimeMillis() - data.favs.minOf { it.at }; if (age in 0 until if (force) MIN_GAP else FRESH) return@withLock true
-        loads[FAVS] = Load(busy = true); val err = fetchPrices(ids); if (err == null) loads.remove(FAVS) else loads[FAVS] = Load(error = err.message, badKey = err.badKey); err == null
-    } }.await()
+    /** Aktualisiert Preise und bei Bedarf Öffnungszeiten für die Detailseite, immer mit einer einzigen Abfrage. Wartet beim Limit, bis der Aufrufer abbricht. */
+    suspend fun refreshStation(id: String, user: Boolean, onLoad: () -> Unit, onWait: (Long, Boolean) -> Unit) {
+        val asked = System.currentTimeMillis()
+        patient(onWait) {
+            val now = System.currentTimeMillis(); val hours = official[id]?.let { now - it.at in 0 until 30 * DAY } != true; val s = station(id)
+            // Beim Warten kann eine andere Abfrage alles schon geliefert haben
+            if (s != null && key.isNotBlank() && (hours || if (user) s.at <= asked else data.settings.auto && now - s.at !in 0 until FRESH)) { onLoad(); scope.async { if (hours) loadDetail(id) else fetchPrices(listOf(id)) }.await() }
+        }
+    }
+    private suspend fun loadDetail(id: String) {
+        val k = key; val (o, p) = Api.detail(k, id); if (key != k) return
+        official[id] = o; write("zeiten", serializer<Map<String, Official>>(), official.toMap()); if (p != null) merge(listOf(id), mapOf(id to p))
+    }
+    /** höchstens zehn Tankstellen */
+    private suspend fun fetchPrices(ids: List<String>) { val k = key; val p = Api.prices(k, ids); if (key == k) merge(ids, p) } // Key inzwischen gewechselt: Demo und echt nicht mischen
 
-    /** Aktualisiert eine einzelne Tankstelle für die Detailseite */
-    suspend fun refreshStation(id: String, force: Boolean): String? = scope.async { favLock.withLock {
-        val age = System.currentTimeMillis() - (station(id)?.at ?: return@withLock null)
-        if (key.isBlank() || age in 0 until if (force) MIN_GAP else FRESH) null else fetchPrices(listOf(id))?.message
-    } }.await()
-
-    /** Fragt in Zehnerblöcken ab und übernimmt jeden Block sofort; gibt einen Fehler zurück */
-    private suspend fun fetchPrices(ids: List<String>): ApiException? {
-        val k = key
-        try {
-            ids.chunked(10).forEachIndexed { n, block ->
-                if (n > 0) delay(1500)
-                val p = Api.prices(k, block); if (key != k) return null // Key inzwischen gewechselt: Demo und echt nicht mischen
-                val now = System.currentTimeMillis()
-                fun merge(s: Station): Station { if (s.id !in block) return s; val i = p[s.id]
-                    return if (i?.open == true) s.copy(e5 = i.e5, e10 = i.e10, diesel = i.diesel, isOpen = true, at = now) else if (i?.keep == true) s.copy(isOpen = false, at = now) else s.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = now) }
-                val seen = block.mapNotNull { station(it)?.let(::merge) }
-                update { d -> d.copy(favs = d.favs.map(::merge)) }
-                caches.toMap().forEach { (id, c) -> if (c.stations.any { it.id in block }) caches[id] = PlaceCache(c.at, c.lat, c.lng, c.radius, c.stations.map(::merge)) }
-                observed(seen)
-            }
-            return null
-        } catch (e: ApiException) { return e }
+    private fun merge(ids: List<String>, p: Map<String, PriceInfo>) {
+        val now = System.currentTimeMillis()
+        fun merge(s: Station): Station { if (s.id !in ids) return s; val i = p[s.id]
+            return if (i?.open == true) s.copy(e5 = i.e5, e10 = i.e10, diesel = i.diesel, isOpen = true, at = now) else if (i?.keep == true) s.copy(isOpen = false, at = now) else s.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = now) }
+        val seen = ids.mapNotNull { station(it)?.let(::merge) }
+        update { d -> d.copy(favs = d.favs.map(::merge)) }
+        caches.toMap().forEach { (id, c) -> if (c.stations.any { it.id in ids }) caches[id] = PlaceCache(c.at, c.lat, c.lng, c.radius, c.stations.map(::merge)) }
+        observed(seen)
     }
 
     /** jüngster bekannter Stand einer Tankstelle */
     fun station(id: String): Station? = (caches.values.flatMap { it.stations } + data.favs).filter { it.id == id }.maxByOrNull { it.at }
 
-    suspend fun loadOfficial(id: String) {
-        if (key.isBlank() || official[id]?.let { System.currentTimeMillis() - it.at in 0 until 7 * DAY } == true) return
-        official[id] = Api.detail(key, id, System.currentTimeMillis())
-        write("zeiten", serializer<Map<String, Official>>(), official.toMap())
-    }
-    suspend fun history(id: String, f: Fuel, from: Long) = withContext(io) { runCatching { db.load(id, f, from) }.getOrDefault(emptyList()) }
-    suspend fun clearHistory() { withContext(io) { runCatching { db.clear() } }; historyVersion++ }
 
     // ---- Sicherung (bewusst ohne API-Key) ----
-    suspend fun backup(): String { val d = data; return withContext(io) { json.encodeToString(Backup.serializer(), Backup(FORMAT, d, db.export(d.favs.map { it.id }))) } }
+    suspend fun backup(): String { val d = data; return withContext(io) { json.encodeToString(Backup.serializer(), Backup(FORMAT, d)) } }
     suspend fun restore(text: String) = scope.async { load(text) }.await()
     private suspend fun load(text: String) {
         val b = withContext(Dispatchers.Default) { runCatching { json.decodeFromString(Backup.serializer(), text) }.getOrNull()?.takeIf { it.format == FORMAT && valid(it.data) } }
             ?: throw ApiException("Das ist keine Spritpreise-Sicherung.")
-        jobs.values.forEach { it.cancel() }; jobs.clear(); loads.clear(); caches.keys.toList().forEach(::dropCache)
+        stopLoading(); caches.keys.toList().forEach(::dropCache)
         // Preise neu abfragen statt alte (oder Demo-)Preise als aktuell zu zeigen
-        update { b.data.copy(favs = b.data.favs.map { it.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0) }) }; Refresh.schedule(ctx, this)
-        withContext(io) { runCatching { db.import(b.history) } }.onFailure { throw ApiException("Der Preisverlauf in der Datei ist beschädigt. Alles andere wurde übernommen.") }; historyVersion++
+        update { b.data.copy(webs = b.data.webs.filterValues { webAddress(it) == it }, favs = b.data.favs.map { it.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0) }) }; Refresh.schedule(ctx, this)
     }
     private fun valid(d: AppData): Boolean {
         fun uuid(s: String) = s.length == 36 && runCatching { UUID.fromString(s) }.isSuccess

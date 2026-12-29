@@ -3,6 +3,9 @@ package de.local.spritpreise.core
 import kotlinx.serialization.Serializable
 import kotlin.math.*
 
+const val HOUR = 3_600_000L
+const val DAY = 24 * HOUR
+
 /** Alle Preise sind ganze Zehntelcent (1,739 € = 1739), damit nie mit Rundungsfehlern gerechnet wird. */
 enum class Fuel(val label: String, val short: String) { E5("Super E5", "E5"), E10("Super E10", "E10"), DIESEL("Diesel", "Diesel") }
 enum class Sort(val label: String) { PRICE("Preis"), DISTANCE("Entfernung"), TOTAL("Preis inkl. Anfahrt") }
@@ -37,6 +40,8 @@ data class Settings(
     val liters: Int = 40, val consumption: Double = 7.0, val theme: ThemeMode = ThemeMode.SYSTEM,
     /** Abstand der Hintergrundabfragen in Stunden, 0 = aus */
     val background: Int = 0, val showMap: Boolean = true,
+    /** beim Öffnen und Wechseln von selbst aktualisieren, sonst nur auf Knopfdruck */
+    val auto: Boolean = true,
 )
 
 @Serializable
@@ -46,8 +51,11 @@ data class AppData(
     val alarms: Map<String, Alarm> = emptyMap(), val settings: Settings = Settings(),
     /** eigene Tankstellennamen; Marke und Filter bleiben davon unberührt */
     val names: Map<String, String> = emptyMap(),
+    /** eigene Webadressen; ohne Eintrag gilt die Seite der Marke */
+    val webs: Map<String, String> = emptyMap(),
 ) {
     fun name(s: Station) = names[s.id] ?: s.title
+    fun web(s: Station) = webs[s.id] ?: brandSite(s)
     /** Leer oder gleich der Marke heißt: wieder der ursprüngliche Name */
     fun renamed(s: Station, n: String): AppData { val t = n.trim(); return copy(names = if (t.isEmpty() || t == s.title) names - s.id else names + (s.id to t)) }
 }
@@ -87,6 +95,8 @@ fun level(price: Int?, prices: List<Int>): Int? {
     if (prices.max() - prices.min() < 10) return if (price <= prices.max()) 0 else 2
     return (prices.count { it < price } * 3 / prices.size).coerceIn(0, 2)
 }
+
+fun cents(tenths: Int) = "%.1f ct".format(java.util.Locale.GERMANY, tenths / 10.0)
 
 /** Alarm: meldet einmal beim Unterschreiten und erst wieder, wenn der Preis zwischendurch über der Grenze lag. */
 fun Alarm.check(price: Int?): Pair<Alarm, Boolean> = when {

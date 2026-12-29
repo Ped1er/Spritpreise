@@ -13,8 +13,8 @@ android {
         applicationId = "de.local.spritpreise"
         minSdk = 35
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // Pixel 9 = arm64; x86_64 nur für den Emulator

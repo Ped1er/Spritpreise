@@ -32,7 +32,7 @@ private const val AREA = "umkreis"
 private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, val closedFg: Int, val selBg: Int, val selFg: Int, val edge: Int, val area: Int)
 
 /** Karte mit Preisschildern. Alle Tankstellen erscheinen als Punkt; Preisschilder weichen sich aus, günstige zuerst. */
-@Composable fun StationMap(entries: List<Entry>, prices: List<Int>, fuel: Fuel, selected: String?, place: Place, bottom: Dp, modifier: Modifier, onReady: () -> Unit, onSelect: (String?) -> Unit) {
+@Composable fun StationMap(entries: List<Entry>, prices: List<Int>, fuel: Fuel, selected: String?, focus: Int, place: Place, bottom: Dp, modifier: Modifier, onReady: () -> Unit, onSelect: (String?) -> Unit) {
     val ctx = LocalContext.current; val density = LocalDensity.current; val dark = LocalDark.current; val lv = LocalLevels.current; val cs = MaterialTheme.colorScheme
     val colors = remember(cs, dark) { Colors(lv.bg.map { it.toArgb() }, lv.fg.map { it.toArgb() }, cs.surfaceVariant.toArgb(), cs.onSurfaceVariant.toArgb(), cs.primary.toArgb(), cs.onPrimary.toArgb(), cs.surface.toArgb(), cs.primary.toArgb()) }
     val view = remember { MapLibre.getInstance(ctx.applicationContext); MapView(ctx, MapLibreMapOptions.createFromAttributes(ctx).textureMode(true).compassEnabled(false).logoEnabled(false).rotateGesturesEnabled(false).tiltGesturesEnabled(false)
@@ -90,10 +90,15 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
         val b = bottom.roundToPx(); val pad = 12.dp.roundToPx(); val box = LatLngBounds.Builder().includes(ring(place)).build()
         m.animateCamera(CameraUpdateFactory.newLatLngBounds(box, pad, pad + 16.dp.roundToPx(), pad, b + pad), 450)
     } }
+    var focused by remember { mutableIntStateOf(focus) }
     var shown by remember { mutableStateOf(selected) }
-    LaunchedEffect(map, selected) { val m = map ?: return@LaunchedEffect; if (shown == selected) return@LaunchedEffect; shown = selected; val e = entries.firstOrNull { it.s.id == selected } ?: return@LaunchedEffect
+    LaunchedEffect(map, selected) { val m = map ?: return@LaunchedEffect; if (shown == selected) return@LaunchedEffect; shown = selected; if (focused != focus) return@LaunchedEffect; val e = entries.firstOrNull { it.s.id == selected } ?: return@LaunchedEffect
         val c = m.projection.toScreenLocation(LatLng(e.s.lat, e.s.lng)); val h = view.height - with(density) { bottom.toPx() }; val edge = with(density) { 48.dp.toPx() }
         if (c.x < edge || c.x > view.width - edge || c.y < edge || c.y > h - 8) m.animateCamera(CameraUpdateFactory.newLatLng(m.projection.fromScreenLocation(PointF(m.cameraPosition.target!!.let { m.projection.toScreenLocation(it) }.x + c.x - view.width / 2f, m.projection.toScreenLocation(m.cameraPosition.target!!).y + c.y - h / 2f))), 450) }
+    // Aus der Liste gewählt: Tankstelle in die Mitte des sichtbaren Bereichs holen und bei Bedarf heranzoomen
+    LaunchedEffect(map, focus) { val m = map ?: return@LaunchedEffect; if (focused == focus) return@LaunchedEffect; focused = focus; val s = entries.firstOrNull { it.s.id == selected }?.s ?: return@LaunchedEffect
+        // Innenabstand ausdrücklich setzen: Die Karte behält sonst den der letzten Kamerafahrt
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(org.maplibre.android.camera.CameraPosition.Builder(m.cameraPosition).target(LatLng(s.lat, s.lng)).zoom(maxOf(m.cameraPosition.zoom, 13.0)).padding(0.0, 0.0, 0.0, with(density) { bottom.toPx() }.toDouble()).build()), 450) }
     Box(modifier) { AndroidView({ view }, Modifier.fillMaxSize())
         FilledTonalIconButton({ fit++ }, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_zoom_out_map, "Ganzen Umkreis zeigen") } }
 }

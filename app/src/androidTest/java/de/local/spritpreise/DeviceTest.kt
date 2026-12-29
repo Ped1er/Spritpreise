@@ -11,25 +11,48 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Aufzeichnung, Alarm, Zeitplan und Sicherung mit erfundenen Preisen, ohne Server */
+/** Alarm, Zeitplan, Sicherung und Abfragelimit mit erfundenen Preisen, ohne Server */
 @RunWith(AndroidJUnit4::class)
 class DeviceTest {
     private val inst = InstrumentationRegistry.getInstrumentation(); private val ctx = inst.targetContext
     @Test fun ablauf() = runBlocking(Dispatchers.Main) {
         inst.uiAutomation.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
-        val core = ctx.core; core.changeKey("00000000-1111-2222-3333-444444444444"); core.clearHistory(); core.settings { it.copy(background = 1) }
+        val core = ctx.core; core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(background = 1) }
         val now = System.currentTimeMillis(); val id = "474e5046-deaf-4f9b-9a32-9797b778f047"
-        fun s(p: Int, at: Long, open: Boolean = true) = Station(id, "Test", "Testmarke", lat = 52.5, lng = 13.4, e10 = p, isOpen = open, at = at)
+        fun s(p: Int, open: Boolean = true) = Station(id, "Test", "Testmarke", lat = 52.5, lng = 13.4, e10 = p, isOpen = open, at = now)
         val nm = ctx.getSystemService(NotificationManager::class.java); nm.cancelAll()
-        core.setAlarm(s(1800, now), Alarm(Fuel.E10, 1700)); assertTrue(core.isFav(id))
-        core.observed(listOf(s(1800, now - 5 * HOUR))); core.observed(listOf(s(1800, now - 4 * HOUR))); core.observed(listOf(s(1750, now - 3 * HOUR))); core.observed(listOf(s(1750, now - 2 * HOUR, false)))
+        core.setAlarm(s(1800), Alarm(Fuel.E10, 1700)); assertTrue(core.isFav(id))
+        core.observed(listOf(s(1800))); core.observed(listOf(s(1750))); core.observed(listOf(s(1650, false)))
         delay(500); assertEquals(0, nm.activeNotifications.size)
-        core.observed(listOf(s(1690, now - HOUR))); delay(1000); assertEquals(1, nm.activeNotifications.size); assertFalse(core.data.alarms[id]!!.armed)
-        val obs = core.history(id, Fuel.E10, 0); assertEquals(listOf(1800, 1750, 0, 1690), obs.map { it.price }); assertEquals(HOUR, obs[0].t1 - obs[0].t0)
+        core.observed(listOf(s(1690))); delay(1000); assertEquals(1, nm.activeNotifications.size); assertFalse(core.data.alarms[id]!!.armed)
         val work = withContext(Dispatchers.IO) { WorkManager.getInstance(ctx).getWorkInfosForUniqueWork("verlauf").get() }
         assertTrue(work.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
-        val b = core.backup(); assertFalse("444444444444" in b); core.clearHistory(); core.restore(b); assertEquals(4, core.history(id, Fuel.E10, 0).size)
-        assertTrue(try { core.restore(b.replace("spritpreise-1", "y")); false } catch (_: ApiException) { true })
-        core.changeKey(DEMO_KEY); core.observed(listOf(s(1000, now))); assertEquals(4, core.history(id, Fuel.E10, 0).size)
+
+        core.update { it.copy(webs = mapOf(id to "https://beispiel.de")) }
+        val b = core.backup(); assertFalse("444444444444" in b); core.update { it.copy(webs = emptyMap()) }
+        // Sicherungen bis 1.1 enthalten noch den Preisverlauf
+        core.restore(b.replaceFirst("{", """{"history":[["$id","1","2","0","1800","0"]],""")); assertEquals("https://beispiel.de", core.data.webs[id])
+        suspend fun bad(t: String) = try { core.restore(t); false } catch (_: ApiException) { true }
+        assertTrue(bad(b.replace("spritpreise-1", "y"))); core.restore(b.replace("https://beispiel.de", "intent://beispiel.de")); assertTrue(core.data.webs.isEmpty() && core.isFav(id))
+        assertFalse("verlauf.db" in ctx.databaseList())
+
+        // Limit belegt: Fehlerkarte statt Abfrage, schließen lässt die Abfrage weiter warten, Key-Wechsel bricht sie ab
+        Api.gate.done(android.os.SystemClock.elapsedRealtime())
+        assertTrue(try { Api.prices(DEMO_KEY, listOf(id)); false } catch (e: ApiException) { e.wait > 0 })
+        core.foreground(true); core.show(true); core.refreshAll(); core.loads[Core.FAVS]!!.let { assertTrue(it.card && it.waitUntil > now) }
+        core.dismiss(Core.FAVS); core.loads[Core.FAVS]!!.let { assertTrue(!it.card && it.waitUntil > now) }
+        core.changeKey(DEMO_KEY); delay(200); assertNull(core.loads[Core.FAVS])
+
+        // Beim Warten anderweitig aktualisiert: keine weitere Abfrage, das Limit bleibt unverbraucht
+        Api.gate.done(android.os.SystemClock.elapsedRealtime() - MIN_GAP + 1500); val again = async { core.refreshFavs() }
+        delay(200); core.update { d -> d.copy(favs = d.favs.map { it.copy(at = System.currentTimeMillis()) }) }
+        assertTrue(again.await()); assertNull(core.loads[Core.FAVS]); assertEquals(0L, Api.gate.peek(android.os.SystemClock.elapsedRealtime()))
+
+        // Manuell: Öffnen lädt nichts, der Knopf schon
+        core.settings { it.copy(auto = false) }; core.update { d -> d.copy(favs = d.favs.map { it.copy(at = 1) }) }; Api.gate.done(android.os.SystemClock.elapsedRealtime())
+        core.show(true); assertNull(core.loads[Core.FAVS]); core.refreshAll(); assertTrue(core.loads[Core.FAVS]!!.waitUntil > 0)
+        core.changeKey(DEMO_KEY); Api.gate.done(android.os.SystemClock.elapsedRealtime())
+        val ort = core.addPlace("Test", 52.5, 13.4, 5); core.show(false); assertNull(core.loads[ort.id]); core.changePlace(ort.copy(radius = 7)); assertTrue(core.loads[ort.id]!!.waitUntil > 0); core.removePlace(ort.id); assertNull(core.loads[ort.id])
+        core.changeKey(""); core.settings { it.copy(auto = true) }; core.foreground(false)
     }
 }

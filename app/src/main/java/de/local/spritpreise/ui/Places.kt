@@ -55,7 +55,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     var manage by rememberSaveable { mutableStateOf(false) }; var options by rememberSaveable { mutableStateOf(false) }
     val now = ticking(30_000)
     Column(Modifier.fillMaxSize()) {
-        PlaceTabs(d.places, place?.id, { id -> nav.selected = null; core.update { it.copy(selected = id) }; core.refreshPlace(id) }) { manage = true }
+        PlaceTabs(d.places, place?.id, { id -> nav.selected = null; core.update { it.copy(selected = id) } }) { manage = true }
         if (place == null) Empty(R.ic_location_on, "Wo möchtest du tanken?", "Suche nach Ort, Postleitzahl oder Adresse. Deinen Standort brauchst du dafür nicht freizugeben.", "Ort hinzufügen") { manage = true }
         else {
             val cache = core.caches[place.id]; val load = core.loads[place.id] ?: Load()
@@ -65,8 +65,8 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             // Vergleich immer mit allen geöffneten, auch wenn ein Filter aktiv ist
             val prices = remember(all, set.fuel) { all.filter { it.open }.mapNotNull { it.s.price(set.fuel) } }
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                if (maxWidth >= 600.dp && set.showMap) Row { StationMapGuard(core, list, prices, nav, place, 0.dp, Modifier.weight(1f).fillMaxHeight()) {}; StationList(core, nav, place, list, all, load, now, Modifier.width(380.dp).fillMaxHeight(), rememberLazyListState()) { options = true } }
-                else if (!set.showMap) StationList(core, nav, place, list, all, load, now, Modifier.fillMaxSize(), rememberLazyListState()) { options = true }
+                if (maxWidth >= 600.dp && set.showMap) Row { StationMapGuard(core, list, prices, nav, place, 0.dp, Modifier.weight(1f).fillMaxHeight()) {}; StationList(core, nav, place, list, all, load, now, Modifier.width(380.dp).fillMaxHeight(), rememberLazyListState(), {}) { options = true } }
+                else if (!set.showMap) StationList(core, nav, place, list, all, load, now, Modifier.fillMaxSize(), rememberLazyListState(), null) { options = true }
                 else {
                     val scope = rememberCoroutineScope(); val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>(); val sheet = remember { Sheet(scope, spec) }; val ls = rememberLazyListState()
                     val full = constraints.maxHeight.toFloat(); val peek = with(LocalDensity.current) { 150.dp.toPx() }
@@ -79,7 +79,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                             val larger = sheet.stop != 0
                             Box(Modifier.fillMaxWidth().draggable(rememberDraggableState { sheet.drag(it) }, Orientation.Vertical, onDragStopped = { sheet.settle(it) })
                                 .clickable(onClickLabel = if (larger) "Liste vergrößern" else "Karte zeigen") { sheet.go(if (larger) sheet.stop - 1 else 1) }.padding(vertical = 10.dp).semantics { contentDescription = "Listenhöhe" }, Alignment.Center) { Box(Modifier.size(36.dp, 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outline)) }
-                            StationList(core, nav, place, list, all, load, now, Modifier.weight(1f), ls) { options = true }
+                            StationList(core, nav, place, list, all, load, now, Modifier.weight(1f), ls, { if (sheet.stop != 1) sheet.go(1) }) { options = true }
                         }
                     }
                 }
@@ -97,7 +97,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     LaunchedEffect(Unit) { delay(8000); core.mapOk() }
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) { onStopOrDispose { core.mapOk() } }
     val c = rememberCoroutineScope()
-    StationMap(list, prices, core.data.settings.fuel, nav.selected, place, bottom, modifier, { c.launch { delay(3000); core.mapOk() } }) { id -> nav.selected = id; if (id != null) { nav.jump++; onPick() } }
+    StationMap(list, prices, core.data.settings.fuel, nav.selected, nav.focus, place, bottom, modifier, { c.launch { delay(3000); core.mapOk() } }) { id -> nav.selected = id; if (id != null) { nav.jump++; onPick() } }
 }
 
 @Composable private fun PlaceTabs(places: List<Place>, selected: String?, onSelect: (String) -> Unit, onManage: () -> Unit) {
@@ -111,7 +111,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     }
 }
 
-@Composable private fun StationList(core: Core, nav: Nav, place: Place, list: List<Entry>, all: List<Entry>, load: Load, now: Long, modifier: Modifier, ls: LazyListState, onOptions: () -> Unit) {
+@Composable private fun StationList(core: Core, nav: Nav, place: Place, list: List<Entry>, all: List<Entry>, load: Load, now: Long, modifier: Modifier, ls: LazyListState, /** null = ohne Karte */ showOnMap: (() -> Unit)?, onOptions: () -> Unit) {
     val set = core.data.settings; val cache = core.caches[place.id]
     val best = list.firstOrNull { it.open && it.s.price(set.fuel) != null }?.let { list.filter { e -> e.open }.mapNotNull { e -> e.s.price(set.fuel) }.minOrNull() }
     val prices = all.filter { it.open }.mapNotNull { it.s.price(set.fuel) }
@@ -125,32 +125,41 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                 Status(load, cache?.at, now)
             }
             TextButton(onOptions) { Ic(R.ic_swap_vert, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(when (set.sort) { Sort.PRICE -> "Preis"; Sort.DISTANCE -> "Entfernung"; Sort.TOTAL -> "mit Anfahrt" } + if (set.onlyOpen || set.brands.isNotEmpty()) " · Filter" else "") }
-            RefreshButton(load.busy) { core.refreshPlace(place.id, true) }
+            RefreshButton(load.busy) { core.refreshAll() }
         }
         LazyColumn(Modifier.weight(1f), ls, PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-            item("kopf") { Column { load.error?.let { ErrorCard(it, if (load.badKey) nav else null) { core.refreshPlace(place.id, true) } }
+            item("kopf") { Column { LoadCard(load, nav, { core.dismiss(place.id) }) { core.refreshAll() }
+                if (cache == null && !set.auto && load == Load()) Hint("Tippe auf Aktualisieren, um die Preise zu laden. Automatisch geschieht das nur, wenn es in den Einstellungen eingeschaltet ist.")
                 if (cache != null && list.isEmpty()) Hint(if (all.isEmpty()) "Im Umkreis von ${place.radius} km gibt es keine Tankstelle. Vergrößere den Umkreis unter „${"Sortierung und Filter"}“." else "Kein Treffer mit diesen Filtern.") }
                 if (cache == null && load.busy) Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) { ContainedLoadingIndicator() } }
-            items(list.size, { list[it].s.id }) { i -> val e = list[i]; StationRow(core, e, i, list.size, e.s.id == nav.selected, best, if (e.open) level(e.s.price(set.fuel), prices) else null, now, Modifier.animateItem()) { nav.selected = e.s.id; nav.detail = e.s.id } }
+            items(list.size, { list[it].s.id }) { i -> val e = list[i]; StationRow(core, e, i, list.size, e.s.id == nav.selected, best, if (e.open) level(e.s.price(set.fuel), prices) else null, now, Modifier.animateItem(), if (showOnMap != null) "Auf der Karte zeigen" else "Weitere Preise zeigen", { nav.detail = e.s.id }) {
+                if (showOnMap != null) { nav.selected = e.s.id; nav.focus++; nav.jump++; showOnMap() } else nav.selected = e.s.id.takeIf { it != nav.selected } } }
             if (list.isNotEmpty()) item("quelle") { Source() }
         }
     }
 }
 
 @Composable fun Status(load: Load, at: Long?, now: Long) {
-    val left = if (load.waitUntil > 0) ((load.waitUntil - ticking(1000)) / 1000).coerceAtLeast(0) else 0
+    val left = if (load.waitUntil > 0) seconds(load.waitUntil) else 0
     val old = at != null && now - at > 60 * 60_000
     Text(when { load.busy -> "Preise werden geladen …"; load.waitUntil > 0 -> "Abfragelimit: neue Preise in $left s"; at == null || at == 0L -> "Noch keine Preise"; else -> "Stand ${stamp(at)}" + if (old) " – veraltet" else "" },
         style = MaterialTheme.typography.bodySmall, color = if (old) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 @Composable fun RefreshButton(busy: Boolean, onClick: () -> Unit) = if (busy) Box(Modifier.size(48.dp), Alignment.Center) { LoadingIndicator(Modifier.size(36.dp)) } else IconButton(onClick, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_refresh, "Preise aktualisieren") }
-@Composable fun ErrorCard(t: String, badKey: Nav? = null, retry: () -> Unit) = Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.errorContainer) { Row(Modifier.padding(16.dp, 8.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_cloud_off); Spacer(Modifier.width(12.dp)); Text(t, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); if (badKey != null) TextButton({ badKey.tab = 2; badKey.keyEdit = true }) { Text("Key ändern") } else TextButton(retry) { Text("Erneut") } } }
+/** Fehler oder überschrittenes Abfragelimit, lässt sich schließen */
+@Composable fun LoadCard(load: Load, nav: Nav, onClose: () -> Unit, retry: () -> Unit) {
+    if (load.error != null) NoticeCard(load.error, R.ic_cloud_off, onClose) { if (load.badKey) TextButton({ nav.tab = 2; nav.detail = null; nav.keyEdit = true }) { Text("Key ändern") } else TextButton(retry) { Text("Erneut") } }
+    else if (load.card && load.waitUntil > 0) NoticeCard("Abfragelimit erreicht: Tankerkönig erlaubt nur eine Anfrage pro Minute. Neue Daten werden in ${seconds(load.waitUntil)} s automatisch geladen.", R.ic_schedule, onClose, "Abfragelimit erreicht. Neue Daten werden in Kürze automatisch geladen.")
+}
+@Composable private fun NoticeCard(t: String, icon: Int, onClose: () -> Unit, /** ohne Countdown, sonst läse TalkBack jede Sekunde vor */ spoken: String = t, action: @Composable () -> Unit = {}) = Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.errorContainer) {
+    Row(Modifier.padding(16.dp, 8.dp, 4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) { Ic(icon); Spacer(Modifier.width(12.dp)); Text(t, Modifier.weight(1f).clearAndSetSemantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium); action(); IconButton(onClose, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_close, "Hinweis schließen") } } }
+@Composable fun seconds(until: Long) = ((until - ticking(1000) + 999) / 1000).coerceAtLeast(0)
 @Composable fun Hint(t: String) = Text(t, Modifier.fillMaxWidth().padding(16.dp, 24.dp), MaterialTheme.colorScheme.onSurfaceVariant)
 @Composable fun Source() = Text("Preise: Tankerkönig / MTS-K (CC BY 4.0)", Modifier.padding(16.dp, 12.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
 
-@Composable fun StationRow(core: Core, e: Entry, i: Int, n: Int, selected: Boolean, best: Int?, level: Int?, now: Long, modifier: Modifier, onClick: () -> Unit) {
+@Composable fun StationRow(core: Core, e: Entry, i: Int, n: Int, selected: Boolean, best: Int?, level: Int?, now: Long, modifier: Modifier, clickLabel: String, onInfo: () -> Unit, onClick: () -> Unit) {
     val s = e.s; val set = core.data.settings; val cs = MaterialTheme.colorScheme; val p = s.price(set.fuel); val info = remember(s, core.data.hours, core.official[s.id], now) { openInfo(s, core.data.hours[s.id], core.official[s.id], LocalDateTime.now(BERLIN), now) }
-    Segment(i, n, modifier.semantics { this.selected = selected }, onClick, if (selected) cs.secondaryContainer else cs.surfaceContainer) {
+    Segment(i, n, modifier.semantics { this.selected = selected; onClick(clickLabel) { onClick(); true } }, onClick, if (selected) cs.secondaryContainer else cs.surfaceContainer) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) { Text(core.data.name(s), Modifier.weight(1f, false), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis); if (core.isFav(s.id)) { Spacer(Modifier.width(4.dp)); Ic(R.ic_star_fill, "Favorit", Modifier.size(16.dp), cs.primary) } }
@@ -163,6 +172,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                 Surface(shape = RoundedCornerShape(16.dp), color = level?.let { lv.bg[it] } ?: cs.surfaceContainerHighest, contentColor = level?.let { lv.fg[it] } ?: cs.onSurfaceVariant) { PriceText(p, MaterialTheme.typography.titleLargeEmphasized.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(10.dp, 4.dp)) }
                 if (p != null) Text(when { set.sort == Sort.TOTAL -> "mit Anfahrt ${euro(effectivePrice(p, e.km, set.liters, set.consumption).roundToInt())}"; best != null && e.open && p == best -> "günstigster"; best != null && e.open && p > best -> "+${cents(p - best)}"; else -> "" }, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
             }
+            IconButton(onInfo, modifier = Modifier.padding(start = 4.dp).offset(x = 8.dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_info, "Details zu ${core.data.name(s)}", tint = cs.primary) }
         }
         AnimatedVisibility(selected) { val ctx = androidx.compose.ui.platform.LocalContext.current
             Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -196,7 +206,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 @Composable private fun PlacesSheet(core: Core, onClose: () -> Unit) {
     val state = rememberModalBottomSheetState(true); val scope = rememberCoroutineScope(); val focus = androidx.compose.ui.platform.LocalFocusManager.current
     var q by rememberSaveable { mutableStateOf("") }; var hits by remember { mutableStateOf<List<Found>>(emptyList()) }; var info by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; var rename by remember { mutableStateOf<Place?>(null) }; var remove by remember { mutableStateOf<Place?>(null) }
-    fun close(id: String) { focus.clearFocus(); scope.launch { state.hide(); onClose() }; core.refreshPlace(id) }
+    fun close(id: String) { focus.clearFocus(); scope.launch { state.hide(); onClose() }; core.want(id) }
     fun gps() { val p = core.data.places.firstOrNull { it.gps }; if (p != null) { core.update { it.copy(selected = p.id) }; close(p.id); return }
         busy = true; info = "Standort wird bestimmt …"; scope.launch { try { val (a, b) = core.locate(); close(core.addPlace("Mein Standort", a, b, 5, true).id) } catch (e: ApiException) { info = e.message } finally { busy = false } } }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (it.values.any { v -> v }) gps() else info = "Ohne Berechtigung geht es auch: Suche einfach nach deinem Ort." }
@@ -223,6 +233,6 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             }
         }
     }
-    remove?.let { p -> AlertDialog({ remove = null }, { TextButton({ core.removePlace(p.id); remove = null }) { Text("Entfernen") } }, dismissButton = { TextButton({ remove = null }) { Text("Abbrechen") } }, title = { Text("„${p.name}“ entfernen?") }, text = { Text("Favoriten, eigene Zeiten und Preisverlauf bleiben erhalten.") }) }
+    remove?.let { p -> AlertDialog({ remove = null }, { TextButton({ core.removePlace(p.id); remove = null }) { Text("Entfernen") } }, dismissButton = { TextButton({ remove = null }) { Text("Abbrechen") } }, title = { Text("„${p.name}“ entfernen?") }, text = { Text("Favoriten und eigene Zeiten bleiben erhalten.") }) }
     rename?.let { p -> var n by remember(p) { mutableStateOf(p.name) }; AlertDialog({ rename = null }, { TextButton({ core.update { d -> d.copy(places = d.places.map { if (it.id == p.id) it.copy(name = n.trim()) else it }) }; rename = null }, enabled = n.isNotBlank()) { Text("Speichern") } }, dismissButton = { TextButton({ rename = null }) { Text("Abbrechen") } }, title = { Text("Ort umbenennen") }, text = { OutlinedTextField(n, { n = it.take(40) }, singleLine = true, label = { Text("Name") }) }) }
 }

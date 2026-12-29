@@ -1,12 +1,13 @@
 package de.local.spritpreise.data
 
+import android.os.SystemClock
 import de.local.spritpreise.core.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.net.*
 
-/** [message] ist direkt für die Anzeige gedacht. */
-class ApiException(message: String, val badKey: Boolean = false) : Exception(message)
+/** [message] ist direkt für die Anzeige gedacht. [wait] > 0: Abfragelimit, in so vielen ms wieder möglich. [unsent]: hat den Server nie erreicht. */
+class ApiException(message: String, val badKey: Boolean = false, val wait: Long = 0, val unsent: Boolean = false) : Exception(message)
 class PriceInfo(val open: Boolean, val e5: Int?, val e10: Int?, val diesel: Int?, /** geschlossen gemeldet: alte Preise behalten */ val keep: Boolean)
 class Found(val name: String, val detail: String, val lat: Double, val lng: Double)
 
@@ -40,6 +41,8 @@ internal fun parseOfficial(body: String, now: Long): Official {
     return Official(s.bool("wholeDay"), (s["openingTimes"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { o -> RawTime(o.str("text"), o.str("start"), o.str("end")) } },
         (s["overrides"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }, now)
 }
+/** Die Detailabfrage enthält auch die aktuellen Preise */
+internal fun parseDetailPrices(body: String): PriceInfo? = (root(body)["station"] as? JsonObject)?.let { PriceInfo(it.bool("isOpen"), it.price("e5"), it.price("e10"), it.price("diesel"), !it.bool("isOpen")) }
 internal fun parsePlaces(body: String) = (root(body)["features"] as? JsonArray).orEmpty().mapNotNull { f ->
     val p = (f as? JsonObject)?.get("properties") as? JsonObject ?: return@mapNotNull null
     val c = ((f["geometry"] as? JsonObject)?.get("coordinates") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }?.takeIf { it.size >= 2 } ?: return@mapNotNull null
@@ -49,15 +52,15 @@ internal fun parsePlaces(body: String) = (root(body)["features"] as? JsonArray).
     Found(name, listOf(street, "${p.str("postcode")} ${p.str("city")}".trim(), p.str("county"), p.str("state")).filter { it.isNotBlank() && it != name }.distinct().joinToString(", "), c[1], c[0])
 }.distinctBy { it.name + it.detail }
 
-/** Tankerkönig erlaubt im Mittel eine Umkreissuche pro Minute; [size] kurz aufeinanderfolgende sind möglich. */
-class RateGate(private val size: Int, private val refill: Long) {
-    private var tokens = size.toDouble(); private var last = Long.MIN_VALUE
-    /** 0 = jetzt erlaubt (und verbraucht), sonst Wartezeit in ms */
-    @Synchronized fun take(now: Long): Long {
-        if (last != Long.MIN_VALUE) tokens = minOf(size.toDouble(), tokens + (now - last).coerceAtLeast(0) / refill.toDouble()); last = now
-        if (tokens >= .999999) { tokens = (tokens - 1).coerceAtLeast(0.0); return 0 }
-        return Math.ceil((1 - tokens) * refill).toLong()
-    }
+/** Lässt höchstens eine Anfrage je [gap] ms durch. [last] stammt aus dem letzten App-Start, damit ein Neustart das Limit nicht umgeht. */
+class RateGate(private val gap: Long, private var last: Long?, private val save: (Long?) -> Unit = {}) {
+    /** 0 = jetzt erlaubt (und verbraucht), sonst Wartezeit in ms. Liegt [last] in der Zukunft, wurde das Gerät neu gestartet. */
+    @Synchronized fun take(now: Long): Long { val w = peek(now); if (w == 0L) done(now); return w }
+    /** wie [take], ohne zu verbrauchen */
+    @Synchronized fun peek(now: Long): Long { val d = last?.let { now - it }; return if (d != null && d in 0 until gap) gap - d else 0 }
+    @Synchronized fun done(now: Long) { last = now; save(now) }
+    /** Anfrage von [stamp] hat den Server nie erreicht; eine spätere bleibt gezählt */
+    @Synchronized fun free(stamp: Long) { if (last == stamp) { last = null; save(null) } }
 }
 
 object Api {
@@ -79,15 +82,26 @@ object Api {
             c.inputStream.use { it.readBytes().decodeToString() }
         } catch (e: ApiException) { throw e } catch (e: CancellationException) { throw e } catch (e: Exception) {
             ensureActive()
-            throw ApiException(if (e is SocketTimeoutException) "Der Server antwortet nicht. Bitte später erneut versuchen." else "Keine Verbindung. Prüfe das Internet und ob die App die Berechtigung „Netzwerk“ hat.")
+            throw ApiException(unsent = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException, message = if (e is SocketTimeoutException) "Der Server antwortet nicht. Bitte später erneut versuchen." else "Keine Verbindung. Prüfe das Internet und ob die App die Berechtigung „Netzwerk“ hat.")
         } finally { h.cancel() }
     }
 
-    suspend fun list(key: String, lat: Double, lng: Double, radius: Int): List<Station> { val body = call("${BASE}list.php?lat=${near(lat)}&lng=${near(lng)}&rad=${radius.coerceIn(1, 25)}&sort=dist&type=all&apikey=${enc(key)}"); return parseStations(body, System.currentTimeMillis()) }
+    lateinit var gate: RateGate
+    /** Jede Tankerkönig-Abfrage läuft hier durch: höchstens eine pro Minute, sonst [ApiException] mit [ApiException.wait] */
+    private suspend fun tk(url: String, post: String? = null): String {
+        val start = SystemClock.elapsedRealtime(); val wait = gate.take(start); if (wait > 0) throw ApiException("Abfragelimit erreicht: Tankerkönig erlaubt nur eine Anfrage pro Minute. Wieder möglich in ${(wait + 999) / 1000} s.", wait = wait)
+        var sent = true
+        try { return call(url, post) } catch (e: ApiException) { sent = !e.unsent; throw e }
+        // Ab dem Ende zählen: So liegt auch bei langsamer Verbindung eine volle Minute zwischen den Anfragen
+        finally { if (sent) gate.done(SystemClock.elapsedRealtime()) else gate.free(start) }
+    }
+
+    suspend fun list(key: String, lat: Double, lng: Double, radius: Double): List<Station> { val body = tk("${BASE}list.php?lat=${near(lat)}&lng=${near(lng)}&rad=${radius.coerceIn(1.0, MAX_RADIUS)}&sort=dist&type=all&apikey=${enc(key)}"); return parseStations(body, System.currentTimeMillis()) }
     /** höchstens 10 Tankstellen je Aufruf */
-    suspend fun prices(key: String, ids: List<String>) = parsePrices(call("${BASE}prices.php?ids=${enc(ids.take(10).joinToString(","))}&apikey=${enc(key)}"))
-    suspend fun detail(key: String, id: String, now: Long) = parseOfficial(call("${BASE}detail.php?id=${enc(id)}&apikey=${enc(key)}"), now)
-    suspend fun complain(key: String, id: String, type: String) { root(call("${BASE}complaint.php", "apikey=${enc(key)}&id=${enc(id)}&type=${enc(type)}")) }
+    suspend fun prices(key: String, ids: List<String>) = parsePrices(tk("${BASE}prices.php?ids=${enc(ids.take(10).joinToString(","))}&apikey=${enc(key)}"))
+    /** Öffnungszeiten und Preise in einer Abfrage */
+    suspend fun detail(key: String, id: String): Pair<Official, PriceInfo?> { val body = tk("${BASE}detail.php?id=${enc(id)}&apikey=${enc(key)}"); return parseOfficial(body, System.currentTimeMillis()) to parseDetailPrices(body) }
+    suspend fun complain(key: String, id: String, type: String) { root(tk("${BASE}complaint.php", "apikey=${enc(key)}&id=${enc(id)}&type=${enc(type)}")) }
     /** Ortssuche über Photon (OpenStreetMap), auf Deutschland begrenzt */
     suspend fun search(q: String) = parsePlaces(call("https://photon.komoot.io/api/?q=${enc(q)}&lang=de&limit=12&bbox=5.8,47.2,15.1,55.1"))
 }
