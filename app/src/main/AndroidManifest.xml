@@ -30,9 +30,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <receiver android:name=".WidgetReceiver" android:exported="false">
+        <receiver android:name=".WidgetReceiver" android:exported="false" android:label="@string/widget_favs">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget" />
         </receiver>
+        <receiver android:name=".PlaceWidgetReceiver" android:exported="false" android:label="@string/widget_place">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_place" />
+        </receiver>
+        <activity android:name=".WidgetSetup" android:exported="true" android:excludeFromRecents="true" android:taskAffinity="">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
+        </activity>
     </application>
 </manifest>

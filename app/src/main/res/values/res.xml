@@ -1,6 +1,9 @@
 <resources>
   <string name="app_name">Spritpreise</string>
   <string name="widget_desc">Preise deiner Favoriten auf dem Startbildschirm</string>
+  <string name="widget_favs">Favoriten</string>
+  <string name="widget_place">Ort</string>
+  <string name="widget_place_desc">Günstigste Tankstellen eines Orts auf dem Startbildschirm</string>
   <color name="launcher_bg">#00696E</color>
   <color name="window_bg">#F5FAFA</color>
   <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">

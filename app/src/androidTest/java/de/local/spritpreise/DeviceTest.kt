@@ -15,6 +15,9 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class DeviceTest {
     private val inst = InstrumentationRegistry.getInstrumentation(); private val ctx = inst.targetContext
+    private val clock get() = android.os.SystemClock.elapsedRealtime()
+    /** Limit leeren und mit [n] Anfragen belegen, die [ago] ms her sind */
+    private fun gate(n: Int, ago: Long = 0) { Api.gate = RateGate(List(n) { clock - ago }).apply { strict = ctx.core.data.settings.strict } }
     @Test fun ablauf() = runBlocking(Dispatchers.Main) {
         inst.uiAutomation.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         val core = ctx.core; core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(background = 1) }
@@ -37,21 +40,21 @@ class DeviceTest {
         assertFalse("verlauf.db" in ctx.databaseList())
 
         // Limit belegt: Fehlerkarte statt Abfrage, schließen lässt die Abfrage weiter warten, Key-Wechsel bricht sie ab
-        Api.gate.done(android.os.SystemClock.elapsedRealtime())
-        assertTrue(try { Api.prices(DEMO_KEY, listOf(id)); false } catch (e: ApiException) { e.wait > 0 })
+        gate(3)
+        assertTrue(try { Api.prices(DEMO_KEY, listOf(id), Rate.QUICK); false } catch (e: ApiException) { e.wait > 0 })
         core.foreground(true); core.show(true); core.refresh(); core.loads[Core.FAVS]!!.let { assertTrue(it.card && it.waitUntil > now) }
         core.dismiss(Core.FAVS); core.loads[Core.FAVS]!!.let { assertTrue(!it.card && it.waitUntil > now) }
         core.changeKey(DEMO_KEY); delay(200); assertNull(core.loads[Core.FAVS])
 
         // Beim Warten anderweitig aktualisiert: keine weitere Abfrage, das Limit bleibt unverbraucht
-        Api.gate.done(android.os.SystemClock.elapsedRealtime() - MIN_GAP + 1500); val again = async { core.refreshFavs() }
+        gate(1, MIN_GAP - 1500); val again = async { core.refreshBackground(Core.FAVS) }
         delay(200); core.update { d -> d.copy(favs = d.favs.map { it.copy(at = System.currentTimeMillis()) }) }
-        assertTrue(again.await()); assertNull(core.loads[Core.FAVS]); assertEquals(0L, Api.gate.peek(android.os.SystemClock.elapsedRealtime()))
+        assertTrue(again.await()); assertNull(core.loads[Core.FAVS]); delay(1600); assertEquals(0L, Api.gate.peek(clock, Rate.STEADY))
 
         // Manuell: Öffnen lädt nichts, der Knopf schon
-        core.settings { it.copy(auto = false) }; core.update { d -> d.copy(favs = d.favs.map { it.copy(at = 1) }) }; Api.gate.done(android.os.SystemClock.elapsedRealtime())
+        core.settings { it.copy(auto = false) }; core.update { d -> d.copy(favs = d.favs.map { it.copy(at = 1) }) }; gate(3)
         core.show(true); assertNull(core.loads[Core.FAVS]); core.refresh(); assertTrue(core.loads[Core.FAVS]!!.waitUntil > 0)
-        core.changeKey(DEMO_KEY); Api.gate.done(android.os.SystemClock.elapsedRealtime())
+        core.changeKey(DEMO_KEY); gate(3)
         val ort = core.addPlace("Test", 52.5, 13.4, 5); core.show(false); assertNull(core.loads[ort.id]); core.changePlace(ort.copy(radius = 7)); assertTrue(core.loads[ort.id]!!.waitUntil > 0); core.removePlace(ort.id); assertNull(core.loads[ort.id])
 
         // Automatisch: nur der gezeigte Ort, ein Wechsel verwirft den vorigen, zurückwechseln lädt ihn wieder
@@ -61,9 +64,27 @@ class DeviceTest {
         core.update { it.copy(selected = x.id) }; core.show(false); assertTrue(waits(x.id) && !waits(y.id))
         core.show(true); assertTrue(!waits(x.id) && waits(Core.FAVS)); core.show(false); assertTrue(waits(x.id) && !waits(Core.FAVS))
         core.changeKey("00000000-1111-2222-3333-444444444444"); core.changeKey(DEMO_KEY); core.show(false); assertTrue(waits(x.id)) // nach Key-Wechsel wieder laden
+        // Neues lädt sofort, solange das Limit Luft hat; derselbe Ort wartet, und „Trotzdem laden“ übergeht das
+        assertNotNull(core.key); core.update { it.copy(selected = y.id) }; core.show(false); assertTrue(waits(y.id)); gate(1); core.update { it.copy(selected = x.id) }; core.show(false)
+        assertTrue(core.loads[x.id]!!.busy); withTimeout(40_000) { while (core.loads[x.id] != null) delay(100) }; val c = core.caches[x.id]!!; assertTrue(c.stations.isNotEmpty()); assertTrue(c.stations.any { core.official[it.id] != null })
+        core.refresh(); assertTrue(waits(x.id) && core.loads[x.id]!!.card); core.force(); assertTrue(core.loads[x.id]!!.busy); withTimeout(40_000) { while (core.loads[x.id] != null) delay(100) }; assertTrue(core.caches[x.id]!!.at > c.at)
+        // Strenges Limit: Auch ein neuer Ort wartet, übergehen geht nicht; ausgeschaltet lädt er sofort
+        core.settings { it.copy(strict = true) }; gate(1); core.update { it.copy(selected = y.id) }; core.show(false); assertTrue(waits(y.id)); core.force(); delay(300); assertTrue(waits(y.id))
+        core.settings { it.copy(strict = false) }; assertTrue(core.loads[y.id]!!.busy); withTimeout(40_000) { while (core.loads[y.id] != null) delay(100) }; assertNotNull(core.caches[y.id])
+        core.update { it.copy(selected = x.id) }; core.changePlace(x.copy(lat = x.lat + .1)); gate(3)
+
         // Manuell: ein Wunsch überlebt den Abstecher zu den Favoriten, sonst lädt nichts
         core.settings { it.copy(auto = false) }; core.changeKey("00000000-1111-2222-3333-444444444444"); core.changeKey(DEMO_KEY); core.show(false); assertFalse(waits(x.id))
         core.refresh(); assertTrue(waits(x.id)); core.show(true); assertTrue(!waits(x.id) && !waits(Core.FAVS)); core.show(false); assertTrue(waits(x.id))
-        core.changeKey(""); core.settings { it.copy(auto = true) }; core.foreground(false)
+        core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(auto = true) }; core.foreground(false)
+
+        // Umkreis-Alarm: die günstigste geöffnete zählt, in der Ruhezeit bleibt er scharf
+        nm.cancelAll(); core.update { it.copy(alarms = emptyMap()) }; val p = core.data.places.first { it.id == x.id }; core.setPlaceAlarm(p.id, Alarm(Fuel.E10, 1700))
+        fun near(n: String, price: Int, open: Boolean = true) = Station(n, n, lat = p.lat, lng = p.lng, e10 = price, isOpen = open, at = now)
+        val minute = java.time.LocalTime.now(BERLIN).let { it.hour * 60 + it.minute }
+        core.observed(listOf(near("a", 1750), near("b", 1600, false)), listOf(p)); delay(500); assertEquals(0, nm.activeNotifications.size)
+        core.settings { it.copy(quiet = true, quietFrom = minute, quietTo = (minute + 30) % 1440) }; core.observed(listOf(near("a", 1690)), listOf(p)); delay(500); assertEquals(0, nm.activeNotifications.size); assertTrue(core.data.placeAlarms[p.id]!!.armed)
+        core.settings { it.copy(quiet = false) }; core.observed(listOf(near("a", 1690), near("c", 1680)), listOf(p)); delay(1000); assertEquals(1, nm.activeNotifications.size); assertFalse(core.data.placeAlarms[p.id]!!.armed)
+        nm.cancelAll(); core.removePlace(p.id); assertTrue(core.data.placeAlarms.isEmpty()); core.changeKey("")
     }
 }

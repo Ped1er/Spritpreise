@@ -1,6 +1,7 @@
 package de.local.spritpreise.core
 
 import kotlinx.serialization.Serializable
+import kotlin.math.ceil
 import java.time.*
 import java.time.temporal.ChronoUnit
 
@@ -91,19 +92,31 @@ fun overrideRange(t: String): ClosedRange<LocalDateTime>? = RANGE.find(t)?.destr
 /** Tankstellen und Preise gibt es nur in Deutschland, daher unabhängig von der Zeitzone des Geräts */
 val BERLIN: ZoneId = ZoneId.of("Europe/Berlin")
 
-class OpenInfo(val open: Boolean, val text: String, val own: Boolean)
+class OpenInfo(val open: Boolean, val text: String, val own: Boolean, /** nächster Ladenschluss, falls bekannt */ val closes: LocalDateTime? = null) {
+    /** Minuten bis zum Ladenschluss, wenn es höchstens [limit] sind */
+    fun closing(now: LocalDateTime, limit: Int): Int? = closes?.takeIf { open && limit > 0 }?.let { ceil(ChronoUnit.SECONDS.between(now, it) / 60.0).toInt() }?.takeIf { it in 1..limit }
+    fun label(now: LocalDateTime, limit: Int) = closing(now, limit)?.let { "Schließt in $it min (${clock(closes!!.hour * 60 + closes.minute)})" } ?: text
+}
+
+/** Neue Zeiten aus der Umkreissuche übernehmen; Ausnahmen kennt nur die Einzelabfrage, die auch leere Angaben genauer beschreibt. */
+fun mergeHours(old: Official?, new: Official): Official = when {
+    old == null -> new
+    old.at > 0 && new.wholeDay && !old.wholeDay && old.times.isEmpty() -> old
+    old.at > 0 && old.wholeDay && !old.derived && new.derived -> old
+    else -> new.copy(overrides = old.overrides, at = old.at)
+}
 
 /**
  * Eigene Zeiten gehen immer vor. Sonst zählt die (frische) Meldung der Preisabfrage; der Zeitplan ergänzt nur das „bis wann“.
  * Bei veralteten Daten wird aus dem Zeitplan gerechnet, sofern es keine Sonderregelung gibt.
  */
 fun openInfo(s: Station, own: Week?, official: Official?, now: LocalDateTime, nowMs: Long): OpenInfo {
-    own?.let { val a = it.at(now); return OpenInfo(a.open, describe(a, now), true) }
-    val special = official?.overrides.orEmpty().map { it to overrideRange(it) }.firstOrNull { (_, r) -> r == null || now in r }
+    own?.let { val a = it.at(now); return OpenInfo(a.open, describe(a, now), true, a.change.takeIf { _ -> a.open }) }
+    val special = official?.overrides.orEmpty().map { it to overrideRange(it) }.firstOrNull { (_, r) -> if (r == null) nowMs - official!!.at < 7 * DAY else now in r } // ohne lesbaren Zeitraum nur, solange die Angabe frisch ist
     if (special?.second != null && "geschlossen" in special.first.lowercase()) return OpenInfo(false, "Vorübergehend geschlossen", false)
     val week = if (special == null) official?.week() else null
     // Passte der Plan zum Zeitpunkt der Abfrage zur Meldung, gilt er auch für jetzt (sonst bliebe es nach Ladenschluss „geöffnet“)
-    if (week != null && (nowMs - s.at > 30 * 60_000 || week.at(now.minus(nowMs - s.at, ChronoUnit.MILLIS)).open == s.isOpen)) { val a = week.at(now); return OpenInfo(a.open, describe(a, now), false) }
+    if (week != null && (nowMs - s.at > 30 * 60_000 || week.at(now.minus(nowMs - s.at, ChronoUnit.MILLIS)).open == s.isOpen)) { val a = week.at(now); return OpenInfo(a.open, describe(a, now), false, a.change.takeIf { _ -> a.open }) }
     return OpenInfo(s.isOpen, if (s.isOpen) "Geöffnet" else "Geschlossen", false)
 }
 

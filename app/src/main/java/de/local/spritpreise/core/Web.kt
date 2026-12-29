@@ -19,5 +19,7 @@ private val URL_RE = Regex("(https?://)?[^\\s/?#@:]+(\\.[^\\s/?#@:.]{2,})(:\\d{1
 /** Eingabe als Web-Adresse mit https://, oder null, wenn es keine ist */
 fun webAddress(t: String): String? = t.trim().takeIf { it.length <= 2000 && URL_RE.matches(it) }?.let { u ->
     val i = u.indexOf("://"); if (i in 4..5 && u.startsWith("http", true)) u.substring(0, i).lowercase() + u.substring(i) else "https://$u" }?.takeIf { it.length <= 2000 }
+/** Name für Karten-Apps: Organic Maps sucht die letzte öffnende Klammer, Klammern im Namen landeten sonst im Suchfeld */
+fun mapLabel(name: String) = name.replace(Regex("[()\\s]+"), " ").trim()
 /** kurze Form für die Anzeige */
 fun webLabel(u: String) = u.substringAfter("://").removePrefix("www.").removeSuffix("/")

@@ -9,6 +9,7 @@ const val DAY = 24 * HOUR
 /** Alle Preise sind ganze Zehntelcent (1,739 € = 1739), damit nie mit Rundungsfehlern gerechnet wird. */
 enum class Fuel(val label: String, val short: String) { E5("Super E5", "E5"), E10("Super E10", "E10"), DIESEL("Diesel", "Diesel") }
 enum class Sort(val label: String) { PRICE("Preis"), DISTANCE("Entfernung"), TOTAL("Preis inkl. Anfahrt") }
+enum class Backdrop(val label: String) { FULL("Voll"), TINT("Getönt"), CLEAR("Transparent") }
 enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Hell"), DARK("Dunkel") }
 
 @Serializable
@@ -42,7 +43,19 @@ data class Settings(
     val background: Int = 0, val showMap: Boolean = true,
     /** beim Öffnen und Wechseln von selbst aktualisieren, sonst nur auf Knopfdruck */
     val auto: Boolean = true,
-)
+    /** ausnahmslos höchstens eine Anfrage pro Minute, auch für neue Orte und ohne „Trotzdem laden“ */
+    val strict: Boolean = false,
+    /** Hintergrund der Widgets */
+    val widgets: Backdrop = Backdrop.FULL,
+    /** Tankstellen zeigen, die den gewählten Kraftstoff nicht führen */
+    val showLacking: Boolean = false,
+    /** Hinweis „Schließt in …“ so viele Minuten vorher, 0 = aus */
+    val closingSoon: Int = 30,
+    /** Ruhezeit für Alarme, Minuten ab Mitternacht */
+    val quiet: Boolean = false, val quietFrom: Int = 22 * 60, val quietTo: Int = 7 * 60,
+) {
+    fun quietAt(minute: Int) = quiet && if (quietFrom <= quietTo) minute in quietFrom until quietTo else minute >= quietFrom || minute < quietTo
+}
 
 @Serializable
 data class AppData(
@@ -53,6 +66,8 @@ data class AppData(
     val names: Map<String, String> = emptyMap(),
     /** eigene Webadressen; ohne Eintrag gilt die Seite der Marke */
     val webs: Map<String, String> = emptyMap(),
+    /** Alarme für die günstigste Tankstelle im Umkreis, je Orts-ID */
+    val placeAlarms: Map<String, Alarm> = emptyMap(),
 ) {
     fun name(s: Station) = names[s.id] ?: s.title
     fun web(s: Station) = webs[s.id] ?: brandSite(s)
@@ -62,7 +77,9 @@ data class AppData(
 
 /** Öffnungszeiten laut Betreiber */
 @Serializable
-data class Official(val wholeDay: Boolean = false, val times: List<RawTime> = emptyList(), val overrides: List<String> = emptyList(), val at: Long = 0)
+data class Official(val wholeDay: Boolean = false, val times: List<RawTime> = emptyList(), val overrides: List<String> = emptyList(), val at: Long = 0,
+    /** [wholeDay] ist nur aus leeren Zeiten der Umkreissuche geschlossen */
+    val derived: Boolean = false)
 @Serializable data class RawTime(val text: String, val start: String, val end: String)
 
 fun distanceKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
@@ -76,6 +93,11 @@ const val ROAD_FACTOR = 1.3
 fun effectivePrice(price: Int, km: Double, liters: Int, per100: Double): Double =
     price * (1 + 2 * km * ROAD_FACTOR * per100 / 100 / liters.coerceAtLeast(1))
 
+/** Führt den Kraftstoff nicht: andere Preise sind da, dieser fehlt. Ganz ohne Preise (z. B. geschlossen) ist es nur unbekannt. */
+fun Station.lacks(f: Fuel) = price(f) == null && Fuel.entries.any { price(it) != null }
+/** Durchschnitt der geöffneten Tankstellen in Zehntelcent */
+fun average(prices: List<Int>): Int? = if (prices.isEmpty()) null else prices.average().roundToInt()
+
 class Entry(val s: Station, val km: Double, val open: Boolean)
 
 /** Geschlossene und preislose Tankstellen bleiben sichtbar, stehen aber hinten. */
@@ -86,7 +108,7 @@ fun arrange(list: List<Entry>, set: Settings): List<Entry> {
         Sort.PRICE -> compareBy<Entry> { it.s.price(f) == null }.thenBy { !it.open }.thenBy { it.s.price(f) }.thenBy { it.km }
         Sort.TOTAL -> compareBy<Entry> { it.s.price(f) == null }.thenBy { !it.open }.thenBy { e -> e.s.price(f)?.let { effectivePrice(it, e.km, set.liters, set.consumption) } }
     }
-    return list.filter { (!set.onlyOpen || it.open) && (set.brands.isEmpty() || it.s.title.uppercase() in set.brands) }.sortedWith(cmp)
+    return list.filter { (set.showLacking || !it.s.lacks(f)) && (!set.onlyOpen || it.open) && (set.brands.isEmpty() || it.s.title.uppercase() in set.brands) }.sortedWith(cmp)
 }
 
 /** 0 = günstig, 1 = mittel, 2 = teuer: Drittel nach Rang, damit ein einzelner Ausreißer nicht alle anderen „teuer“ macht */

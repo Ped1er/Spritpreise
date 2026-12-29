@@ -17,11 +17,14 @@ Die Bilder zeigen den Demo-Modus mit erfundenen Preisen.
 ## Funktionen
 
 - **Preise im Umkreis:** Super E5, Super E10 und Diesel als Liste und auf der Karte, für gespeicherte Orte oder den eigenen Standort
+- **Öffnungszeiten:** kommen für alle Tankstellen mit, auf Wunsch mit Hinweis kurz vor Ladenschluss
+- **Durchschnittspreis** im Umkreis
 - **Aktualisierung:** automatisch oder auf Knopfdruck, Orte und Favoriten in der Nähe kommen mit derselben Anfrage mit
 - **Sortierung:** nach Preis, Entfernung oder Preis inklusive Anfahrt
-- **Favoriten:** mit Widget für den Startbildschirm, eigenen Namen, Notizen und Öffnungszeiten
+- **Widgets:** für Favoriten und für einzelne Orte, auf Wunsch mit transparentem Hintergrund
+- **Favoriten:** mit eigenen Namen, Notizen und Öffnungszeiten
 - **Webseiten:** Seite der Marke oder eine selbst eingetragene Adresse
-- **Preisalarm:** Meldung, wenn ein Favorit den Wunschpreis erreicht
+- **Preisalarm:** Meldung, wenn ein Favorit oder die günstigste Tankstelle im Umkreis den Wunschpreis erreicht, mit Ruhezeit
 - **Sicherung:** Daten als Datei speichern und wieder einlesen, ohne API-Key
 
 Alarme im Hintergrund brauchen einen eigenen API-Key und eine eingeschaltete Hintergrundabfrage.

@@ -7,7 +7,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
@@ -32,9 +32,15 @@ val LocalDark = staticCompositionLocalOf { false }
     val dark = when (mode) { ThemeMode.SYSTEM -> isSystemInDarkTheme(); ThemeMode.LIGHT -> false; ThemeMode.DARK -> true }
     val ctx = LocalContext.current
     CompositionLocalProvider(LocalLevels provides if (dark) DARK else LIGHT, LocalDark provides dark) {
-        MaterialExpressiveTheme(colorScheme = if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx), motionScheme = MotionScheme.expressive(), content = content)
+        MaterialExpressiveTheme(colorScheme = if (dark) dynamicDarkColorScheme(ctx) else gentle(dynamicLightColorScheme(ctx)), motionScheme = MotionScheme.expressive(), content = content)
     }
 }
+
+/** Einfarbige Systemfarben machen die Hauptfarbe im hellen Design schwarz: stattdessen Grautöne */
+private fun gentle(s: ColorScheme) = if (s.primary.luminance() > .02f) s else s.copy(primary = s.secondary, onPrimary = s.onSecondary, primaryContainer = lerp(s.secondaryContainer, s.secondary, .25f), onPrimaryContainer = s.onSecondaryContainer)
+/** Gefüllte Schaltflächen im hellen Design: heller Ton mit dunkler Schrift statt dunkler Fläche */
+@Composable fun buttonColors() = if (LocalDark.current) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+@Composable fun toggleColors() = if (LocalDark.current) ToggleButtonDefaults.colors() else ToggleButtonDefaults.colors(checkedContainerColor = MaterialTheme.colorScheme.primaryContainer, checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer)
 
 fun euro(p: Int) = "%d,%03d".format(p / 1000, p % 1000)
 private val TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.GERMANY); private val DATE = DateTimeFormatter.ofPattern("dd.MM. HH:mm", Locale.GERMANY)
@@ -54,7 +60,7 @@ fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "%.1f km
 @Composable fun <T> Choice(options: List<T>, selected: T, label: (T) -> String, modifier: Modifier = Modifier, desc: String = "", onSelect: (T) -> Unit) {
     Row(modifier.semantics { if (desc.isNotEmpty()) contentDescription = desc }.selectableGroup(), Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
         options.forEachIndexed { i, o ->
-            ToggleButton(o == selected, { onSelect(o) }, Modifier.weight(1f).semantics { role = Role.RadioButton }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+            ToggleButton(o == selected, { onSelect(o) }, Modifier.weight(1f).semantics { role = Role.RadioButton }, colors = toggleColors(), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                 shapes = when (i) { 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes(); options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes(); else -> ButtonGroupDefaults.connectedMiddleButtonShapes() }) {
                 Text(label(o), maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(8.sp, 14.sp, .5.sp)) }
         }
@@ -64,8 +70,8 @@ fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "%.1f km
 /** Form für Listen aus eng gesetzten Segmenten: außen stark, innen schwach gerundet */
 fun segment(i: Int, n: Int): RoundedCornerShape { val a = if (i == 0) 24.dp else 6.dp; val b = if (i == n - 1) 24.dp else 6.dp; return RoundedCornerShape(a, a, b, b) }
 
-@Composable fun Segment(i: Int, n: Int, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, color: Color = MaterialTheme.colorScheme.surfaceContainer, content: @Composable ColumnScope.() -> Unit) {
-    val m = modifier.fillMaxWidth(); val body: @Composable () -> Unit = { Column(Modifier.padding(16.dp, 12.dp), content = content) }
+@Composable fun Segment(i: Int, n: Int, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, color: Color = MaterialTheme.colorScheme.surfaceContainer, /** Schalterzustand für Vorlesehilfen */ on: Boolean? = null, content: @Composable ColumnScope.() -> Unit) {
+    val m = modifier.fillMaxWidth().then(if (on == null) Modifier else Modifier.semantics { role = Role.Switch; toggleableState = androidx.compose.ui.state.ToggleableState(on) }); val body: @Composable () -> Unit = { Column(Modifier.padding(16.dp, 12.dp), content = content) }
     if (onClick == null) Surface(m, segment(i, n), color, content = body) else Surface(onClick, m, shape = segment(i, n), color = color, content = body)
 }
 

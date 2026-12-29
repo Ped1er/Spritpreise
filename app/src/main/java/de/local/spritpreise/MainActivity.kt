@@ -40,7 +40,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
-    private fun handle(i: Intent) { if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { nav.detail = it } }
+    private fun handle(i: Intent) { if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { nav.detail = it }
+        if (i.action == "place") i.getStringExtra("place")?.takeIf { p -> core.data.places.any { it.id == p } }?.let { p -> nav.detail = null; nav.selected = null; nav.tab = 0; core.update { it.copy(selected = p) } } }
 }
 
 @Composable private fun ComponentActivity.Main(nav: Nav) {

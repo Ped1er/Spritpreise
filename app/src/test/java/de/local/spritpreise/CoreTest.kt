@@ -73,12 +73,58 @@ class CoreTest {
         assertEquals("Mengkofen", parsePlaces("""{"features":[{"properties":{"name":"Mengkofen","state":"Bayern","countrycode":"DE","postcode":"84152"},"geometry":{"coordinates":[12.4,48.7]}},{"properties":{"name":"Wien","countrycode":"AT"},"geometry":{"coordinates":[16.4,48.2]}}]}""").single().name)
     }
     @Test fun abfragelimit() {
-        val saved = mutableListOf<Long?>(); val g = RateGate(60_000, null) { saved += it }
-        assertEquals(listOf(0L, 60_000L, 1L, 0L), listOf(1_000L, 1_000L, 60_999L, 61_000L).map(g::take)); assertEquals(listOf<Long?>(1_000L, 61_000L), saved)
-        g.done(75_000); assertEquals(1L, g.take(134_999)); assertEquals(0L, g.take(135_000)) // zählt ab Ende der Anfrage
-        g.free(1); assertTrue(g.take(135_001) > 0); g.free(135_000); assertEquals(0L, g.take(135_001)) // Server nie erreicht
-        assertEquals(50_000L, RateGate(60_000, 100_000).take(110_000)); assertEquals(0L, RateGate(60_000, 100_000).take(5_000)) // App-Neustart, Geräteneustart
+        var saved = emptyList<Long>(); val g = RateGate { saved = it }
+        // Schnell: drei sofort, dann warten, bis die erste drei Minuten her ist
+        assertEquals(listOf(0L, 0L, 0L, 177_000L, 1L, 0L), listOf(1_000L, 2_000L, 3_000L, 4_000L, 180_999L, 181_000L).map { g.take(it, Rate.QUICK) }); assertEquals(listOf(2_000L, 3_000L, 181_000L), saved)
+        assertEquals(0L, g.take(181_001, Rate.FORCE)); assertTrue(g.peek(181_002, Rate.QUICK) > 0) // erzwungene zählen mit
+        // Hintergrund: strikt eine pro Minute, auch direkt nach schnellen
+        val h = RateGate(); assertEquals(listOf(0L, 59_000L, 0L, 0L, 0L), listOf(1_000L, 2_000L, 61_000L, 121_000L, 181_000L).map { h.take(it, Rate.STEADY) })
+        // Streng: eine Minute Abstand für alles, auch erzwungen
+        val x = RateGate().apply { strict = true }; assertEquals(1, x.room(0)); assertEquals(0L, x.take(1_000, Rate.QUICK)); Rate.entries.forEach { r -> assertEquals(r.name, 59_000L, x.peek(2_000, r)) }; assertEquals(0, x.room(2_000)); assertEquals(0L, x.take(61_000, Rate.FORCE)); x.strict = false; assertEquals(0L, x.peek(61_001, Rate.QUICK))
+        // Verzichtbares lässt eine schnelle Anfrage übrig
+        val s = RateGate(); assertEquals(0L, s.take(1_000, Rate.SPARE)); assertEquals(0L, s.take(1_001, Rate.SPARE)); assertEquals(60_000L, s.take(121_000, Rate.SPARE)); assertEquals(1, s.room(121_000)); assertEquals(0L, s.take(121_000, Rate.QUICK))
+        // Es zählt das Ende der Anfrage; was den Server nie erreicht hat, zählt nicht
+        val d = RateGate(); d.take(1_000, Rate.STEADY); d.done(1_000, 15_000); assertEquals(1L, d.peek(74_999, Rate.STEADY)); d.take(75_000, Rate.STEADY); d.free(75_000); assertEquals(0L, d.peek(75_001, Rate.STEADY))
+        assertEquals(50_000L, RateGate(listOf(100_000)).take(110_000, Rate.STEADY)); assertEquals(0L, RateGate(listOf(100_000, 100_001, 100_002)).take(5_000, Rate.QUICK)) // App-Neustart, Geräteneustart
     }
+    @Test fun umkreissuche() {
+        val r = parseSearch("""{"stations":[
+            {"country":"de","id":"a","name":"OIL! tank &amp; go","brand":"OIL! (Automatenstation)","street":"Weg 1","postalCode":"01069","place":"Dresden","coords":{"lat":51.0,"lng":13.7},"isOpen":true,"openingTimes":[],"dist":1,"fuels":[{"category":"diesel","name":"Diesel","price":2.049}]},
+            {"id":"b","coords":{"lat":51.0,"lng":13.7},"isOpen":false,"openingTimes":[{"days":["mon","tue","wed","thu","fri"],"times":[{"open":"05:00","close":"12:00"},{"open":"14:00","close":"00:00"}]},{"days":["sun","hol"],"times":[{"open":"08:00","close":"20:00"}]}],"fuels":[{"category":"gasoline","name":"Super E5","price":1.899},{"category":"gasoline","name":"Super E10","price":1.839}]},
+            {"id":"c","coords":{"lat":51.0,"lng":13.7},"isOpen":false,"openingTimes":[],"fuels":[]},{"id":"d"}],"apiVersion":"4.0.7"}""", 5)
+        assertEquals(listOf("a", "b", "c"), r.map { it.first.id }); val (a, b, c) = r
+        assertEquals("OIL! tank & go", a.first.name); assertEquals("Weg 1, 01069 Dresden", a.first.address); assertEquals(2049, a.first.diesel); assertTrue(a.first.lacks(Fuel.E10)); assertTrue(a.second!!.wholeDay)
+        assertEquals(1839, b.first.e10); val w = b.second!!.week()!!; assertEquals(listOf(Span(300, 720), Span(840, 0)), w.days[0]); assertTrue(w.days[5].isEmpty()); assertEquals(listOf(Span(480, 1200)), w.days[7])
+        assertNull(c.second); assertFalse(c.first.lacks(Fuel.E5)) // geschlossen ohne Preise: unbekannt, nicht „führt es nicht“
+        assertThrows(ApiException::class.java) { parseSearch("""{"code":500,"message":"x"}""", 0) }
+    }
+    @Test fun zeitenZusammenfuehren() {
+        val neu = off(Triple("Mo, Di", "06:00", "22:00")); val alt = Official(true, overrides = listOf("x"), at = 7)
+        mergeHours(alt, neu).let { assertEquals(neu.times, it.times); assertFalse(it.wholeDay); assertEquals(listOf("x"), it.overrides); assertEquals(7L, it.at) }
+        val leer = Official(at = 7); assertSame(leer, mergeHours(leer, Official(wholeDay = true))); assertEquals(neu, mergeHours(null, neu))
+        val ab = Official(wholeDay = true, derived = true); assertSame(alt, mergeHours(alt, ab)); mergeHours(neu.copy(at = 7), ab).let { assertTrue(it.derived && it.wholeDay); assertEquals(7L, it.at) }
+    }
+    @Test fun schliesstBald() {
+        val s = Station("a", "A", lat = 0.0, lng = 0.0, isOpen = true, at = 1_000_000); val o = off(Triple("täglich", "06:00:00", "22:00:00"))
+        fun l(t: String, limit: Int = 30) = openInfo(s, null, o, dt(t), 1_000_000).label(dt(t), limit)
+        assertEquals("Schließt in 30 min (22:00)", l("2026-12-29T21:30")); assertEquals("Schließt in 1 min (22:00)", l("2026-12-29T21:59:30")); assertEquals("Geöffnet bis 22:00", l("2026-12-29T21:29")); assertEquals("Geöffnet bis 22:00", l("2026-12-29T21:50", 0))
+        assertEquals("Durchgehend geöffnet", openInfo(s, ALWAYS, null, dt("2026-12-29T23:50"), 0).label(dt("2026-12-29T23:50"), 60)); assertFalse("Schließt" in l("2026-12-29T22:10"))
+    }
+    @Test fun kraftstoffFehlt() {
+        fun e(id: String, e10: Int?, diesel: Int?) = Entry(Station(id, id, lat = 0.0, lng = 0.0, e10 = e10, diesel = diesel), 1.0, true)
+        val l = listOf(e("beides", 1700, 1600), e("diesel", null, 1600), e("unbekannt", null, null))
+        assertEquals(listOf("beides", "unbekannt"), arrange(l, Settings()).map { it.s.id }); assertEquals(3, arrange(l, Settings(showLacking = true)).size); assertEquals(listOf("beides", "diesel", "unbekannt"), arrange(l, Settings(fuel = Fuel.DIESEL)).map { it.s.id })
+        assertEquals(1835, average(listOf(1830, 1840))); assertNull(average(emptyList()))
+    }
+    @Test fun ruhezeit() {
+        val n = Settings(quiet = true); assertEquals(listOf(true, true, false, false), listOf(1320, 0, 420, 1319).map(n::quietAt)); assertFalse(Settings().quietAt(0))
+        val t = n.copy(quietFrom = 600, quietTo = 660); assertEquals(listOf(false, true, false), listOf(599, 600, 660).map(t::quietAt))
+    }
+    @Test fun ausnahmeOhneZeitraum() {
+        val s = Station("a", "A", lat = 0.0, lng = 0.0, isOpen = true, at = 9 * DAY); val o = off(Triple("täglich", "06:00:00", "22:00:00")).copy(overrides = listOf("unklar"), at = 8 * DAY)
+        assertEquals("Geöffnet", openInfo(s, null, o, dt("2026-12-29T12:00"), 9 * DAY).text); assertEquals("Geöffnet bis 22:00", openInfo(s, null, o.copy(at = DAY), dt("2026-12-29T12:00"), 9 * DAY).text)
+    }
+    @Test fun kartenname() { assertEquals("OIL! Automatenstation", mapLabel("OIL! (Automatenstation)")); assertEquals("A B", mapLabel("A ((B")) }
     private fun ort(id: String, lat: Double, lng: Double, r: Int = 5) = Place(id, id, lat, lng, r)
     private fun fav(id: String, lat: Double, lng: Double) = Station(id, id, lat = lat, lng = lng)
     @Test fun planung() {

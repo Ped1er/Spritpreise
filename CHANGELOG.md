@@ -1,5 +1,19 @@
 # Änderungen
 
+## 1.4 (29.12.2026)
+
+- Öffnungszeiten aller Tankstellen kommen jetzt direkt beim Laden eines Orts mit (neue Schnittstelle von Tankerkönig). Ausnahmen wie vorübergehende Schließungen lädt die Detailseite still nach.
+- Neue Orte laden sofort, bis zu dreimal in drei Minuten. Derselbe Ort lädt frühestens nach einer Minute erneut. Der Hinweis zum Abfragelimit hat einen Knopf „Trotzdem laden“ mit Erklärung.
+- Preisalarm für einen ganzen Umkreis: Die Glocke über der Liste meldet, wenn die günstigste geöffnete Tankstelle den Wunschpreis erreicht. Alarme für einzelne Tankstellen bleiben.
+- Ruhezeit für Preisalarme
+- Durchschnittspreis der geöffneten Tankstellen im Umkreis
+- Hinweis „Schließt in … min“, Vorlauf einstellbar
+- Tankstellen, die den gewählten Kraftstoff nicht führen, sind ausgeblendet und lassen sich in den Einstellungen einblenden
+- Neues Widget für einen einzelnen Ort, Hintergrund aller Widgets wahlweise voll, getönt oder transparent
+- Einstellung „Strenges Abfragelimit“: ausnahmslos höchstens eine Anfrage pro Minute, standardmäßig aus
+- Helles Design: sanftere Schaltflächen statt dunkler Flächen
+- Route: Bei Namen mit Klammern, z. B. „OIL! (Automatenstation)“, landete ein Teil des Namens in der Suche von Organic Maps
+
 ## 1.3 (29.12.2026)
 
 - Automatisch aktualisiert wird nur noch der angezeigte Ort, beim Öffnen der App und beim Ortswechsel, wenn die Preise älter als 5 Minuten sind. Orte und Favoriten in der Nähe kommen mit derselben Anfrage mit, weiter entfernte lösen keine eigene mehr aus.
