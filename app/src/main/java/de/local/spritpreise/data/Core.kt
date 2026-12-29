@@ -66,7 +66,10 @@ class Core(private val ctx: Context) {
     val fuel get() = picked ?: data.fuel
     fun pick(f: Fuel) { picked = f }
     /** Einstellungen, wie sie gerade gelten: mit dem gezeigten Kraftstoff und den Werten des Fahrzeugs */
-    val view get() = data.settings.copy(fuel = fuel, liters = data.liters, consumption = data.per100)
+    val view get() = data.settings.let { it.copy(fuel = fuel, liters = data.liters, consumption = data.per100, sort = if (it.sort == Sort.TOTAL && origin(shownPlace) == null) Sort.PRICE else it.sort) }
+    fun origin(p: Place?) = data.origin(p, mayLocate())
+    /** Position für die Anfahrt erneuern; misslingt es, gilt die letzte bekannte */
+    suspend fun relocate() { val (a, b) = locate(); settings { if (it.origin?.gps == false) it else it.copy(origin = Origin("", a, b, true)) } }
     /** Verlassen der App (elapsedRealtime), 0 = im Vordergrund */
     private var left = 0L
     /** Beim ersten Einschalten entsteht ein Fahrzeug aus den bisherigen Werten */
@@ -252,7 +255,7 @@ class Core(private val ctx: Context) {
 
     private suspend fun run() = coroutineScope {
         var located = false; var locating: Job? = null; var hint: Pair<String, String>? = null
-        suspend fun position(id: String): Boolean = try { val (a, b) = locate(); data.places.firstOrNull { it.id == id }?.let { if (viewed == id && distanceKm(it.lat, it.lng, a, b) > .3) ask(id, System.currentTimeMillis()) }; update { d -> d.copy(places = d.places.map { if (it.id == id) it.copy(lat = a, lng = b) else it }) }; true } catch (e: ApiException) { if (visible && shownPlace?.id == id) hint = id to tr(S.gps_last, "${e.message}"); false }
+        suspend fun position(id: String): Boolean = try { val (a, b) = locate(); data.places.firstOrNull { it.id == id }?.let { if (viewed == id && distanceKm(it.lat, it.lng, a, b) > .3) ask(id, System.currentTimeMillis()) }; update { d -> d.copy(places = d.places.map { if (it.id == id) it.copy(lat = a, lng = b) else it }, settings = d.settings.let { s -> if (s.origin?.gps == true) s.copy(origin = Origin("", a, b, true)) else s }) }; true } catch (e: ApiException) { if (visible && shownPlace?.id == id) hint = id to tr(S.gps_last, "${e.message}"); false }
         missing.clear()
         while (true) {
             // Eigenen Standort einmal je Durchlauf bestimmen; ein Ortswechsel beendet das Warten darauf
@@ -417,9 +420,10 @@ class Core(private val ctx: Context) {
         return d.places.map { it.id }.let { it.size == it.toSet().size } && d.favs.map { it.id }.let { it.size == it.toSet().size } &&
             d.places.all { uuid(it.id) && pos(it.lat, it.lng) && it.radius in 1..25 } && d.favs.all { uuid(it.id) && pos(it.lat, it.lng) } &&
             d.hours.values.all { w -> w.days.size == 8 && w.days.all { l -> l.all { it.from in 0..1439 && it.to in 0..1440 } } } &&
-            d.vehicles.map { it.id }.let { it.size == it.toSet().size } && d.vehicles.all { v -> uuid(v.id) && v.liters in 1..500 && v.consumption in .1..100.0 && v.fills.all { it.km in 0..9_999_999 && it.liters in 0.0..MAX_FILL } && v.fills.zipWithNext().all { (a, b) -> a.km < b.km && b.liters > 0 } } &&
+            d.vehicles.map { it.id }.let { it.size == it.toSet().size } && d.vehicles.all { v -> uuid(v.id) && v.liters in 1..500 && v.consumption in .1..100.0 && v.fills.all { it.km in 0..9_999_999 && it.liters in 0.0..MAX_FILL && it.at in 0..4_102_444_800_000 && (it.cost ?: 0) in 0..1_000_000 } && v.fills.zipWithNext().all { (a, b) -> a.km < b.km && b.liters > 0 } } &&
             d.hidden.map { it.id }.let { it.size == it.toSet().size } && d.hidden.all { uuid(it.id) } &&
-            d.settings.let { it.start in 0..1 && it.background in 0..24 && it.closingSoon in 0..240 && it.quietFrom in 0..1439 && it.quietTo in 0..1439 && it.liters in 1..500 && it.consumption in .1..100.0 }
+            (d.settings.origin?.let { pos(it.lat, it.lng) } ?: true) &&
+            d.settings.let { (it.start in 0..1 || it.start == 3) && it.background in 0..24 && it.closingSoon in 0..240 && it.quietFrom in 0..1439 && it.quietTo in 0..1439 && it.liters in 1..500 && it.consumption in .1..100.0 }
     }
 
     // ---- Standort, ohne Google-Dienste ----

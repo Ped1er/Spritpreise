@@ -36,7 +36,7 @@ class Nav : ViewModel() {
 class MainActivity : ComponentActivity() {
     private val nav: Nav by viewModels()
     override fun onCreate(state: Bundle?) {
-        super.onCreate(state); (application as App).relabel(); Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (!nav.started) { nav.started = true; nav.tab = core.data.settings.start }; if (state == null) handle(intent)
+        super.onCreate(state); (application as App).relabel(); Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (!nav.started) { nav.started = true; nav.tab = core.data.home }; if (state == null) handle(intent)
         setContent {
             val mode = core.data.settings.theme; val sys = androidx.compose.foundation.isSystemInDarkTheme(); val dark = if (mode == ThemeMode.SYSTEM) sys else mode == ThemeMode.DARK
             LaunchedEffect(dark) { val s = SystemBarStyle.auto(0, 0) { dark }; enableEdgeToEdge(s, s) }
@@ -51,13 +51,14 @@ class MainActivity : ComponentActivity() {
 @Composable private fun ComponentActivity.Main(nav: Nav) {
     val core = core; val motion = MaterialTheme.motionScheme
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) { core.foreground(true); onStopOrDispose { core.foreground(false, isChangingConfigurations) } }
-    LifecycleResumeEffect(core.data.selected, nav.tab, core.key, core.data.settings.auto) { if (nav.tab != 2) core.show(nav.tab == 1); onPauseOrDispose { } }
-    val home = core.data.settings.start; BackHandler(nav.detail == null && nav.tab != home) { nav.tab = home }
+    LifecycleResumeEffect(core.data.selected, nav.tab, core.key, core.data.settings.auto) { if (nav.tab < 2) core.show(nav.tab == 1); onPauseOrDispose { } }
+    val home = core.data.home; LaunchedEffect(core.data.carTab) { if (nav.tab == 3 && !core.data.carTab) nav.tab = 0 }
+    BackHandler(nav.detail == null && nav.tab != home) { nav.tab = home }
     BackHandler(nav.detail == null && nav.tab == 0 && nav.selected != null) { nav.selected = null }
     BackHandler(nav.detail == null && nav.tab == 2 && nav.page != null) { nav.page = null }
     Box {
         Scaffold(Modifier.covered(nav.detail != null), snackbarHost = { if (nav.detail == null) SnackbarHost(nav.snack) }, contentWindowInsets = WindowInsets(0), bottomBar = {
-            ShortNavigationBar { listOf(Triple(tr(S.places), R.ic_map, 0), Triple(tr(S.widget_favs), if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), Triple(tr(S.settings), R.ic_settings, 2)).forEach { (t, i, n) -> ShortNavigationBarItem(nav.tab == n, { if (n == 2) nav.page = null; nav.tab = n }, { Ic(i) }, { Text(t) }) } }
+            ShortNavigationBar { listOfNotNull(Triple(tr(S.places), R.ic_map, 0), Triple(tr(S.widget_favs), if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), if (core.data.carTab) Triple(tr(S.car), R.ic_directions_car, 3) else null, Triple(tr(S.settings), R.ic_settings, 2)).forEach { (t, i, n) -> ShortNavigationBarItem(nav.tab == n, { if (n == 2) nav.page = null; nav.tab = n }, { Ic(i) }, { Text(t) }) } }
         }) { pad ->
             Box(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize()) {
                 // Bleibt im Hintergrund erhalten, damit Karte und Listenposition nicht verloren gehen
@@ -65,9 +66,9 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.covered(nav.tab != 0).graphicsLayer { this.alpha = alpha; translationX = shift * size.width / SHIFT }) { PlacesScreen(core, nav) }
                 // Erst blendet der alte Reiter aus, dann der neue ein: Nie liegen zwei halb durchsichtige Ebenen übereinander
                 val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-                AnimatedContent(nav.tab, transitionSpec = { val dir = if (targetState > initialState) 1 else -1
+                AnimatedContent(nav.tab, transitionSpec = { val dir = if (ORDER.indexOf(targetState) > ORDER.indexOf(initialState)) 1 else -1
                     (fadeIn(tween(IN, OUT)) + slideInHorizontally(tween(OUT + IN, easing = GLIDE)) { dir * it / SHIFT }) togetherWith (fadeOut(tween(OUT)) + slideOutHorizontally(tween(OUT + IN, easing = GLIDE)) { -dir * it / SHIFT }) using null }, label = "Reiter") { t -> saved.SaveableStateProvider(t) { when (t) {
-                    1 -> Surface(Modifier.fillMaxSize()) { FavScreen(core, nav) }; 2 -> Surface(Modifier.fillMaxSize()) { SettingsScreen(core, nav) }; else -> Box(Modifier.fillMaxSize()) } } }
+                    1 -> Surface(Modifier.fillMaxSize()) { FavScreen(core, nav) }; 2 -> Surface(Modifier.fillMaxSize()) { SettingsScreen(core, nav) }; 3 -> Surface(Modifier.fillMaxSize()) { CarScreen(core) }; else -> Box(Modifier.fillMaxSize()) } } }
             }
         }
         var back by remember { mutableFloatStateOf(0f) }
@@ -85,3 +86,5 @@ private const val OUT = 80; private const val IN = 220; private const val SHIFT 
 private val GLIDE = CubicBezierEasing(.05f, .7f, .1f, 1f)
 /** Verdeckte Ebenen für Vorlesehilfen ausblenden */
 private fun Modifier.covered(yes: Boolean) = if (yes) clearAndSetSemantics { } else this
+/** Reihenfolge der Reiter in der Leiste, für die Richtung der Animation */
+private val ORDER = listOf(0, 1, 3, 2)

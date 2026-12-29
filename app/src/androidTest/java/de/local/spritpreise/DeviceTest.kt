@@ -92,10 +92,14 @@ class DeviceTest {
         // Kraftstoff: Umschalten gilt vorübergehend, das Fahrzeug gibt den Standard vor
         core.settings { it.copy(fuel = Fuel.E10, liters = 45, consumption = 6.5) }; core.pick(Fuel.DIESEL); assertEquals(Fuel.DIESEL, core.view.fuel); assertEquals(Fuel.E10, core.data.fuel)
         core.useVehicles(true); val car = core.data.car!!; assertEquals(listOf(Fuel.E10, 45, 6.5), listOf(car.fuel, car.liters, car.per100)); core.changeVehicle(car.id) { it.copy(fuel = Fuel.E5) }; assertEquals(Fuel.E5, core.fuel)
-        val second = core.addVehicle(); core.update { it.copy(vehicle = second) }; core.changeVehicle(second) { it.copy(auto = true, fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0))) }; assertEquals(5.0, core.view.consumption, .001)
+        val second = core.addVehicle(); core.update { it.copy(vehicle = second) }; core.changeVehicle(second) { it.copy(auto = true, fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0, 4500))) }; assertEquals(5.0, core.view.consumption, .001)
         val full = core.backup(); core.unhide(id); core.removeVehicle(second); core.removeVehicle(car.id); assertFalse(core.data.settings.vehicles); assertEquals(6.5, core.view.consumption, .001)
         core.restore(full); assertEquals(second, core.data.car!!.id); assertEquals(5.0, core.data.per100, .001); assertTrue(core.data.hides(id))
         assertTrue(bad(full.replace("\"km\":1500", "\"km\":900"))); assertTrue(bad(full.replace(second, "x"))); assertTrue(bad(full.replace("\"start\":0", "\"start\":7")))
+        // Sicherung aus 1.5 ohne die neuen Felder, danach mit Startpunkt und Start-Tab „Fahrzeug“
+        val old = full.replace(Regex(""","(cost|gap|carTab|origin)":(null|true|false|\d+)"""), ""); assertTrue(listOf("cost", "gap", "carTab", "origin").none { "\"$it\"" in old }); core.restore(old); assertEquals(5.0, core.data.per100, .001); assertTrue(core.data.carTab)
+        core.settings { it.copy(start = 3, sort = Sort.TOTAL, origin = Origin("Zuhause", 52.5, 13.4)) }; val new = core.backup(); core.update { AppData() }; core.restore(new); assertEquals(3, core.data.home); assertEquals("Zuhause", core.origin(null)!!.label); assertEquals(Sort.TOTAL, core.view.sort)
+        assertTrue(bad(new.replace("\"lat\":52.5,\"lng\":13.4,\"gps\"", "\"lat\":152.5,\"lng\":13.4,\"gps\"")))
         core.setWidget(7, null, Fuel.DIESEL); assertEquals(Fuel.DIESEL, Core(ctx).widgetFuels[7]); core.setWidget(7, null, null); assertNull(Core(ctx).widgetFuels[7])
         core.update { AppData() }; core.changeKey("")
     }

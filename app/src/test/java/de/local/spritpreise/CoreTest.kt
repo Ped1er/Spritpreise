@@ -43,17 +43,36 @@ class CoreTest {
         val on = d.copy(settings = d.settings.copy(vehicles = true)); assertEquals(listOf(Fuel.E5, 40, 8.0), listOf(on.fuel, on.liters, on.per100)); assertEquals("a", on.copy(vehicle = "weg").car!!.id); assertEquals(Fuel.E10, on.copy(vehicles = emptyList()).fuel)
     }
     @Test fun verbrauch() {
-        val v = Vehicle("a", "A", consumption = 7.0, auto = true); assertEquals(7.0, v.per100, .0); assertNull(v.problem(100_000, null)) // Startpunkt braucht keine Liter
-        val s = v.copy(fills = listOf(Fill(0, 100_000, 0.0))); assertNull(s.measured); assertEquals(7.0, s.per100, .0)
-        assertNotNull(s.problem(100_000, 40.0)); assertNotNull(s.problem(100_500, null)); assertNotNull(s.problem(100_500, 0.0)); assertNotNull(s.problem(200_000, 4123.0)); assertNull(s.problem(100_500, 30.0)); assertNull(s.doubt(100_500, 30.0))
+        val v = Vehicle("a", "A", consumption = 7.0, auto = true); fun f(day: Int, km: Int, l: Double, cost: Int? = null, gap: Boolean = false) = Fill(Instant.parse("2026-11-01T11:00:00Z").toEpochMilli() + day * DAY, km, l, cost, gap)
+        assertEquals(7.0, v.per100, .0); assertNull(v.problem(f(0, 100_000, 0.0))); assertNotNull(v.problem(f(0, 100_000, 0.0, 5000))) // Startpunkt braucht keine Liter, ein Betrag schon
+        val s = v.put(f(0, 100_000, 0.0), null); assertNull(s.measured); assertEquals(7.0, s.per100, .0)
+        listOf(f(1, 100_000, 40.0), f(-1, 100_500, 30.0), f(1, 99_000, 30.0), f(-1, 99_000, 30.0), f(1, 100_500, 0.0), f(1, 100_500, -1.0), f(1, 200_000, 4123.0)).forEach { assertNotNull("${it.km}", s.problem(it)) }
+        assertNull(s.problem(f(1, 100_500, 30.0))); assertNull(s.doubt(f(1, 100_500, 30.0, 5400))); assertNotNull(s.doubt(f(1, 100_500, 30.0, 540)))
         // Teilbetankung: Nachfrage statt Ablehnung, über mehrere Füllungen stimmt der Schnitt wieder
-        assertNull(s.problem(100_010, 35.0)); assertNotNull(s.doubt(100_010, 35.0)); assertNotNull(s.doubt(100_600, 5.0))
-        assertNull(s.copy(fills = s.fills + Fill(1, 100_010, 35.0)).measured); assertEquals(7.5, s.copy(fills = s.fills + Fill(1, 100_590, 10.0) + Fill(2, 100_600, 35.0)).measured!!, .0001)
-        val t = s.copy(fills = s.fills + Fill(1, 100_500, 30.0) + Fill(2, 101_000, 40.0)); assertEquals(7.0, t.measured!!, .0001); assertEquals(7.0, t.copy(auto = false, consumption = 7.0).per100, .0)
-        // Nur die letzten zehn Tankfüllungen zählen
-        val l = List(20) { Fill(it.toLong(), 100_000 + it * 500, if (it < 10) 60.0 else 30.0) }; assertEquals(6.0, v.copy(fills = l).measured!!, .0001)
+        assertNull(s.problem(f(1, 100_010, 35.0))); assertNotNull(s.doubt(f(1, 100_010, 35.0))); assertNull(s.doubt(f(1, 100_010, 35.0, gap = true)))
+        assertNull(s.put(f(1, 100_010, 35.0), null).measured); assertEquals(7.5, s.put(f(1, 100_590, 10.0), null).put(f(2, 100_600, 35.0), null).measured!!, .0001)
+        // Nachtragen, ändern, vergessene Füllung
+        val t = s.put(f(10, 101_000, 40.0), null).put(f(5, 100_500, 30.0), null); assertEquals(listOf(100_000, 100_500, 101_000), t.fills.map { it.km }); assertEquals(7.0, t.measured!!, .0001)
+        assertNotNull(t.doubt(f(10, 100_990, 35.0))); assertNull(t.doubt(f(7, 100_800, 20.0))) // zu kurze Strecke bis zum folgenden Eintrag
+        val old = t.fills[1]; assertNull(t.problem(old.copy(liters = 20.0), old)); assertEquals(6.0, t.put(old.copy(liters = 20.0), old).measured!!, .0001); assertNotNull(t.problem(old.copy(km = 101_000), old)); assertNotNull(t.problem(old.copy(km = 101_500), old))
+        assertEquals(8.0, t.put(old.copy(gap = true), old).measured!!, .0001)
+        t.put(old.copy(gap = true), old).let { assertEquals(1000, it.total.km); assertEquals(8.0, it.total.per100!!, .0001); assertEquals(1000, it.months().sumOf { m -> m.second.km }) } // gefahren ist die Strecke trotzdem
+        assertTrue("100.000" in s.problem(f(-5, 99_000, 30.0))!!); assertEquals(1, s.put(f(3, 100_000, 5.0), null).fills.size) // Startpunkt ohne Liter; nie zwei Einträge mit demselben Stand
+        assertTrue(s.doubt(f(1, 100_010, 35.0, 500))!!.let { "350,0" in it && "0,143" in it })
+        assertNull(v.latest); assertNull(s.latest); assertEquals(8.0, t.latest!!, .0001); assertNull(t.put(t.fills[2].copy(gap = true), t.fills[2]).latest)
+        // Nur die letzten zehn Strecken zählen
+        assertEquals(6.0, v.copy(fills = List(20) { f(it, 100_000 + it * 500, if (it < 10) 60.0 else 30.0) }).measured!!, .0001)
         assertEquals(41.23, number("41,23")!!, .0); assertEquals(41.23, number(" 41.23")!!, .0); listOf("", ",", "1,2,3", "NaN", "1e999").forEach { assertNull(it, number(it)) }
     }
+    @Test fun monate() {
+        fun f(t: String, km: Int, l: Double, cost: Int?) = Fill(Instant.parse(t).toEpochMilli(), km, l, cost)
+        val v = Vehicle("a", "A", fills = listOf(f("2026-10-31T22:59:00Z", 1000, 40.0, 7000), f("2026-10-31T23:01:00Z", 1500, 30.0, 5100), f("2026-12-01T12:00:00Z", 2500, 70.0, null)))
+        val m = v.months(); assertEquals(listOf(YearMonth.of(2026, 12), YearMonth.of(2026, 11), YearMonth.of(2026, 10)), m.map { it.first }) // Monatswechsel nach deutscher Zeit
+        assertEquals(listOf(0L, 5100L, 7000L), m.map { it.second.cost }); assertEquals(listOf(1000, 500, 0), m.map { it.second.km }); assertEquals(6.0, m[1].second.per100!!, .001); assertNull(m[2].second.per100); assertNull(m[0].second.price)
+        v.total.let { assertEquals(12100L, it.cost); assertEquals(100.0 / 1500 * 100, it.per100!!, .001); assertEquals(121.0 / 70, it.price!!, .0001); assertEquals(1020.0, it.costPer100!!, .001) } // ohne Betrag zählt weder die Menge noch die Strecke
+        assertEquals("November 2026", month(m[1].first)); assertEquals("1.234,50 €", money(123450)); assertEquals("01.12.2026", date(v.fills[2].day)); use("values"); assertEquals("1,234.50 €", money(123450)); assertEquals("1 Dec 2026", date(v.fills[2].day))
+    }
+    @Test fun startTab() { val d = AppData(vehicles = listOf(Vehicle("a", "A")), settings = Settings(start = 3)); assertEquals(0, d.home); val on = d.copy(settings = d.settings.copy(vehicles = true)); assertEquals(3, on.home); assertEquals(0, on.copy(settings = on.settings.copy(carTab = false)).home); assertEquals(1, d.copy(settings = Settings(start = 1)).home) }
 
     private fun off(vararg t: Triple<String, String, String>) = Official(times = t.map { RawTime(it.first, it.second, it.third) })
     private fun dt(s: String) = LocalDateTime.parse(s)
@@ -99,8 +118,15 @@ class CoreTest {
         val alt = o.copy(overrides = listOf("13.04.2017, 15:00:00 - 13.11.2017, 15:00:00: geschlossen")); assertEquals("Geöffnet bis 22:00", openInfo(s, null, alt, dt("2026-12-29T12:00"), 1_000_000).text)
         assertFalse(openInfo(s, null, alt, dt("2017-06-01T12:00"), 1_000_000).open)
     }
+    @Test fun startpunkt() {
+        val ort = Place("o", "Hamburg", 53.5, 10.0); val hier = Place("g", "Mein Standort", 52.5, 13.4, gps = true); val d = AppData(places = listOf(ort)); assertNull(d.origin(ort, true)) // Ortsmitte ist kein Startpunkt
+        val g = d.copy(places = listOf(ort, hier)); assertEquals(52.5, g.origin(ort, true)!!.lat, .0); assertNull(g.origin(ort, false)); assertTrue(g.origin(hier, false)!!.gps)
+        val z = Origin("Zuhause", 50.0, 8.0); g.copy(settings = Settings(origin = z)).let { assertEquals(z, it.origin(ort, false)); assertEquals(z, it.origin(hier, true)) }
+        val alt = g.copy(settings = Settings(origin = Origin("", 51.0, 9.0, true))); assertEquals(51.0, alt.origin(ort, true)!!.lat, .0); assertEquals(52.5, alt.origin(hier, true)!!.lat, .0)
+        val weit = Entry(Station("w", "w", lat = 0.0, lng = 0.0, e10 = 1690), .5, true, 30.0); val nah = Entry(Station("n", "n", lat = 0.0, lng = 0.0, e10 = 1700), 5.0, true, 1.0); assertEquals("n", arrange(listOf(weit, nah), Settings(sort = Sort.TOTAL))[0].s.id)
+    }
     @Test fun sortierung() {
-        fun e(id: String, p: Int?, km: Double, open: Boolean = true) = Entry(Station(id, id, brand = "Aral", lat = 0.0, lng = 0.0, e10 = p), km, open)
+        fun e(id: String, p: Int?, km: Double, open: Boolean = true) = Entry(Station(id, id, brand = "Aral", lat = 0.0, lng = 0.0, e10 = p), km, open, km)
         val l = listOf(e("nah", 1700, 1.0), e("fern", 1690, 20.0), e("zu", 1500, 1.0, false), e("ohne", null, .1))
         assertEquals(listOf("fern", "nah", "zu", "ohne"), arrange(l, Settings()).map { it.s.id })
         assertEquals("nah", arrange(l, Settings(sort = Sort.TOTAL))[0].s.id); assertEquals("ohne", arrange(l, Settings(sort = Sort.DISTANCE))[0].s.id)

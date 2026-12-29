@@ -92,7 +92,8 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 @Composable private fun Use(per100: Double, set: (Double) -> Unit) { val v = Math.round(per100 * 10); Stepper(tr(S.use), tr(S.per_100, num(per100)), { set(((v - 1) / 10.0).coerceAtLeast(2.0)) }) { set(((v + 1) / 10.0).coerceAtMost(30.0)) } }
 
 @Composable private fun CarsPage(core: Core) { val d = core.data; val set = d.settings; val cs = MaterialTheme.colorScheme; var edit by rememberSaveable { mutableStateOf<String?>(null) }
-    Toggle(0, 1, tr(S.cars), tr(if (set.vehicles) S.cars_on else S.cars_off), set.vehicles) { core.useVehicles(it) }
+    val n0 = if (set.vehicles) 2 else 1; Toggle(0, n0, tr(S.cars), tr(if (set.vehicles) S.cars_on else S.cars_off), set.vehicles) { core.useVehicles(it) }
+    if (set.vehicles) Toggle(1, 2, tr(S.book), tr(S.book_text), set.carTab) { on -> core.settings { it.copy(carTab = on) } }
     if (!set.vehicles) { Section(tr(S.values))
         Segment(0, 3) { Text(tr(S.fuel_mine)); Sub(tr(S.fuel_mine_text), Modifier.padding(bottom = 8.dp)); Choice(Fuel.entries, set.fuel, { it.label }, Modifier.fillMaxWidth(), tr(S.fuel_mine)) { core.standard(it) } }
         Segment(1, 3) { Tank(set.liters) { l -> core.settings { it.copy(liters = l) } } }
@@ -107,8 +108,8 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 }
 
 /** Änderungen gelten sofort */
-@Composable private fun VehicleSheet(core: Core, v: Vehicle, onClose: () -> Unit) = ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(true)) {
-    val high = MaterialTheme.colorScheme.surfaceContainerHigh; var name by rememberSaveable { mutableStateOf(v.name) }; var ask by rememberSaveable { mutableIntStateOf(0) } // 1 = Fahrzeug löschen, 2 = neu beginnen
+@Composable fun VehicleSheet(core: Core, v: Vehicle, onClose: () -> Unit) = ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(true)) {
+    val high = MaterialTheme.colorScheme.surfaceContainerHigh; var name by rememberSaveable { mutableStateOf(v.name) }; var ask by rememberSaveable { mutableStateOf(false) }
     fun change(f: (Vehicle) -> Vehicle) = core.changeVehicle(v.id, f)
     Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), Arrangement.spacedBy(2.dp)) {
         Text(tr(S.car), Modifier.padding(start = 8.dp, bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized)
@@ -116,30 +117,20 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
         Segment(0, 3, color = high) { Text(tr(S.fuel), Modifier.padding(bottom = 8.dp)); Choice(Fuel.entries, v.fuel, { it.label }, Modifier.fillMaxWidth(), tr(S.fuel)) { f -> change { it.copy(fuel = f) } } }
         Segment(1, 3, color = high) { Tank(v.liters) { l -> change { it.copy(liters = l) } } }
         Segment(2, 3, color = high) { Text(tr(S.use), Modifier.padding(bottom = 8.dp)); Choice(listOf(false, true), v.auto, { tr(if (it) S.use_auto else S.use_manual) }, Modifier.fillMaxWidth(), tr(S.use)) { a -> change { it.copy(auto = a) } }
-            Spacer(Modifier.height(12.dp)); if (!v.auto) Use(v.consumption) { u -> change { it.copy(consumption = u) } } else Fills(v, { f -> change(f) }) { ask = 2 } }
-        TextButton({ ask = 1 }, Modifier.padding(top = 8.dp)) { Ic(R.ic_delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.car_delete)) }
+            Spacer(Modifier.height(12.dp)); if (!v.auto) Use(v.consumption) { u -> change { it.copy(consumption = u) } } else Fills(core, v) }
+        TextButton({ ask = true }, Modifier.padding(top = 8.dp)) { Ic(R.ic_delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.car_delete)) }
     }
-    if (ask == 1) Confirm(tr(S.car_delete_q, v.name), tr(S.car_delete_text), tr(S.delete), { ask = 0 }) { onClose(); core.removeVehicle(v.id) }
-    if (ask == 2) Confirm(tr(S.start_over_q), tr(S.start_over_text), tr(S.start_over), { ask = 0 }) { change { it.copy(fills = emptyList()) } }
+    if (ask) Confirm(tr(S.car_delete_q, v.name), tr(S.car_delete_text), tr(S.delete), { ask = false }) { onClose(); core.removeVehicle(v.id) }
 }
 
-/** Verbrauch aus Gesamtkilometerstand und getankten Litern */
-@Composable private fun Fills(v: Vehicle, change: ((Vehicle) -> Vehicle) -> Unit, onReset: () -> Unit) { val first = v.fills.isEmpty(); val m = v.measured
-    var km by rememberSaveable { mutableStateOf("") }; var liters by rememberSaveable { mutableStateOf("") }; var err by rememberSaveable { mutableStateOf<String?>(null) }; var sure by rememberSaveable { mutableStateOf(false) } // Auffälliges wurde schon gemeldet
-    val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    fun enter() { val k = km.toIntOrNull() ?: return; val l = if (first) 0.0 else number(liters); err = v.problem(k, l); if (err != null) return
-        if (!sure) { err = v.doubt(k, l!!); if (err != null) { sure = true; return } }; sure = false
-        change { it.copy(fills = it.fills + Fill(System.currentTimeMillis(), k, l ?: 0.0)) }; km = ""; liters = ""; focus.clearFocus() }
-    if (m != null) Text(tr(S.use_result, num(m), (v.fills.size - 1).coerceAtMost(10)), Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.titleMedium) else Sub(tr(S.use_until, num(v.consumption)), Modifier.padding(bottom = 8.dp))
-    Sub(tr(if (first) S.use_start else S.use_next), Modifier.padding(bottom = 8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(km, { t -> km = t.filter(Char::isDigit).take(7); err = null; sure = false }, Modifier.weight(1f), label = { Text(tr(S.odometer), maxLines = 1) }, suffix = { Text("km") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = if (first) ImeAction.Done else ImeAction.Next), keyboardActions = KeyboardActions(onDone = { enter() }))
-        if (!first) OutlinedTextField(liters, { t -> liters = t.filter { it.isDigit() || it == ',' || it == '.' }.take(6); err = null; sure = false }, Modifier.weight(1f), label = { Text(tr(S.liters_filled), maxLines = 1) }, suffix = { Text("l") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { enter() }))
-    }
-    err?.let { Text(it, Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-    Button({ enter() }, ButtonDefaults.shapes(), Modifier.padding(top = 8.dp), km.isNotEmpty() && (first || liters.isNotEmpty()), colors = buttonColors()) { Text(tr(if (sure) S.enter_anyway else S.enter)) }
-    if (!first) { v.fills.indices.reversed().take(5).forEach { i -> val f = v.fills[i]; Sub(if (i == 0) tr(S.entry_start, thousands(f.km)) else tr(S.entry, thousands(f.km), num(f.liters, 2), num(f.liters * 100 / (f.km - v.fills[i - 1].km))), Modifier.padding(top = 6.dp)) }
-        FlowRow { TextButton({ change { it.copy(fills = it.fills.dropLast(1)) } }) { Text(tr(S.entry_undo)) }; TextButton(onReset) { Text(tr(S.start_over)) } } }
+/** Berechneter Verbrauch mit den letzten Einträgen des Tankbuchs */
+@Composable private fun Fills(core: Core, v: Vehicle) { val m = v.measured; var add by rememberSaveable { mutableStateOf(false) }; var edit by rememberSaveable { mutableStateOf<Int?>(null) }
+    if (m != null) Text(tr(S.use_result, num(m), v.legs.size.coerceAtMost(10)), Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.titleMedium) else Sub(tr(S.use_until, num(v.consumption)), Modifier.padding(bottom = 8.dp))
+    if (v.fills.isEmpty()) Sub(tr(S.fill_first))
+    Button({ add = true }, ButtonDefaults.shapes(), Modifier.padding(vertical = 8.dp), colors = buttonColors()) { Text(tr(S.fill_add)) }
+    val l = (if (core.data.carTab) v.fills.takeLast(3) else v.fills).asReversed(); l.forEachIndexed { i, f -> FillRow(v, f, i, l.size, MaterialTheme.colorScheme.surfaceContainerLow, Modifier.padding(bottom = 2.dp)) { edit = f.km } }
+    if (add) FillDialog(core, v, null) { add = false }
+    v.fills.firstOrNull { it.km == edit }?.let { FillDialog(core, v, it) { edit = null } }
 }
 
 @Composable private fun LookPage(core: Core) { val set = core.data.settings; val ctx = LocalContext.current; val man = remember { ctx.getSystemService(android.app.LocaleManager::class.java) }
@@ -147,7 +138,7 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     val lang = man.applicationLocales.let { if (it.isEmpty) "" else it[0].language }
     Segment(0, 4) { Text(tr(S.language)); Sub(tr(S.language_text), Modifier.padding(bottom = 8.dp)); Choice(listOf("", "de", "en"), lang, { when (it) { "de" -> "Deutsch"; "en" -> "English"; else -> tr(S.system) } }, Modifier.fillMaxWidth(), tr(S.language)) { man.applicationLocales = if (it.isEmpty()) android.os.LocaleList.getEmptyLocaleList() else android.os.LocaleList.forLanguageTags(it) } }
     Segment(1, 4) { Text(tr(S.theme), Modifier.padding(bottom = 8.dp)); Choice(ThemeMode.entries, set.theme, { it.label }, Modifier.fillMaxWidth(), tr(S.theme)) { m -> core.settings { it.copy(theme = m) } } }
-    Segment(2, 4) { Text(tr(S.start_tab)); Sub(tr(S.start_tab_text), Modifier.padding(bottom = 8.dp)); Choice(listOf(0, 1), set.start, { tr(if (it == 0) S.places else S.widget_favs) }, Modifier.fillMaxWidth(), tr(S.start_tab)) { t -> core.settings { it.copy(start = t) } } }
+    Segment(2, 4) { Text(tr(S.start_tab)); Sub(tr(S.start_tab_text), Modifier.padding(bottom = 8.dp)); Choice(if (core.data.carTab) listOf(0, 1, 3) else listOf(0, 1), core.data.home, { tr(when (it) { 0 -> S.places; 1 -> S.widget_favs; else -> S.car }) }, Modifier.fillMaxWidth(), tr(S.start_tab)) { t -> core.settings { it.copy(start = t) } } }
     Toggle(3, 4, tr(S.map), tr(S.map_text), set.showMap) { on -> core.settings { it.copy(showMap = on) } }
     Section(tr(S.stations))
     Toggle(0, 2, tr(S.lacking), tr(S.lacking_text), set.showLacking) { on -> core.settings { it.copy(showLacking = on) } }

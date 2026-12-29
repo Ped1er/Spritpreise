@@ -1,6 +1,7 @@
 package de.local.spritpreise.core
 
 import kotlinx.serialization.Serializable
+import java.time.*
 import kotlin.math.*
 
 const val HOUR = 3_600_000L
@@ -44,6 +45,9 @@ data class Place(
     val gps: Boolean = false,
 )
 
+/** Startpunkt für den Preis mit Anfahrt; bei [gps] die letzte bekannte Position */
+@Serializable data class Origin(val name: String, val lat: Double, val lng: Double, val gps: Boolean = false) { val label get() = if (gps) tr(S.my_location) else name }
+
 @Serializable data class Alarm(val fuel: Fuel, val limit: Int, val armed: Boolean = true)
 
 @Serializable
@@ -59,8 +63,12 @@ data class Settings(
     val strict: Boolean = false,
     /** Kraftstoff, Tankmenge und Verbrauch kommen vom gewählten Fahrzeug statt von hier */
     val vehicles: Boolean = false,
-    /** Reiter beim Öffnen der App: 0 = Orte, 1 = Favoriten */
+    /** Reiter beim Öffnen der App: 0 = Orte, 1 = Favoriten, 3 = Fahrzeug */
     val start: Int = 0,
+    /** eigener Reiter mit Tankbuch, sofern Fahrzeuge eingeschaltet sind */
+    val carTab: Boolean = true,
+    /** Von hier aus zählt die Anfahrt, null = von „Mein Standort“, falls es ihn gibt */
+    val origin: Origin? = null,
     /** Hintergrund der Widgets */
     val widgets: Backdrop = Backdrop.FULL,
     /** Tankstellen zeigen, die den gewählten Kraftstoff nicht führen */
@@ -75,8 +83,24 @@ data class Settings(
 
 private val PLAUSIBLE = 1.0..60.0
 const val MAX_FILL = 500.0
-/** Tankfüllung mit Gesamtkilometerstand; beim Startpunkt sind die Liter 0 */
-@Serializable data class Fill(val at: Long, val km: Int, val liters: Double)
+/** Eintrag im Tankbuch mit Gesamtkilometerstand; der Kilometerstand ist je Fahrzeug eindeutig und ordnet die Einträge */
+@Serializable data class Fill(val at: Long, val km: Int, /** beim ersten Eintrag auch 0 */ val liters: Double, /** bezahlter Betrag in Cent */ val cost: Int? = null,
+    /** Davor fehlt eine Tankfüllung: Die Strecke bis hierher zählt nicht für den Verbrauch */ val gap: Boolean = false) {
+    val day: LocalDate get() = Instant.ofEpochMilli(at).atZone(BERLIN).toLocalDate()
+    /** Euro je Liter */
+    val price get() = cost?.takeIf { liters > 0 }?.let { it / 100.0 / liters }
+}
+/** Strecke zwischen zwei Einträgen, verbraucht wurde die Menge von [end] */
+class Leg(val start: Fill, val end: Fill) { val km = end.km - start.km; val per100 = end.liters * 100 / km }
+/** Zusammenfassung mehrerer Einträge und der Strecken, die mit ihnen enden. Gefahren ist auch die Strecke mit vergessener Tankfüllung, für den Verbrauch zählt sie nicht. */
+class Sums(fills: List<Fill>, all: List<Leg>) {
+    private val legs = all.filter { !it.end.gap }; private val known = legs.sumOf { it.km }
+    val cost = fills.sumOf { (it.cost ?: 0).toLong() }; val liters = fills.sumOf { it.liters }; val km = all.sumOf { it.km }
+    val per100 = if (known > 0) legs.sumOf { it.end.liters } * 100 / known else null
+    /** Durchschnitt in Euro je Liter und Kosten in Cent je 100 km, nur aus Einträgen mit Betrag */
+    val price = fills.filter { it.price != null }.let { l -> if (l.isEmpty()) null else l.sumOf { it.cost!! } / 100.0 / l.sumOf { it.liters } }
+    val costPer100 = legs.filter { it.end.cost != null }.let { l -> if (l.isEmpty()) null else l.sumOf { it.end.cost!!.toLong() } * 100.0 / l.sumOf { it.km } }
+}
 
 @Serializable
 data class Vehicle(
@@ -85,15 +109,33 @@ data class Vehicle(
     val consumption: Double = 7.0,
     val auto: Boolean = false, val fills: List<Fill> = emptyList(),
 ) {
-    /** Verbrauch über die letzten zehn Tankfüllungen: Die älteste dient nur als Anfangsstand, ihre Liter wurden davor verfahren */
-    val measured: Double? get() { val l = fills.takeLast(11); return if (l.size < 2 || l.last().km <= l.first().km) null else (l.drop(1).sumOf { it.liters } * 100 / (l.last().km - l.first().km)).takeIf { it in PLAUSIBLE } }
+    private val all get() = fills.zipWithNext { a, b -> Leg(a, b) }
+    val legs get() = all.filter { !it.end.gap }
+    /** Verbrauch über die letzten zehn Strecken */
+    val measured: Double? get() = Sums(emptyList(), legs.takeLast(10)).per100?.takeIf { it in PLAUSIBLE }
+    /** Verbrauch seit der vorletzten Tankfüllung, null = unbekannt, z. B. weil davor eine fehlt */
+    val latest get() = legs.lastOrNull()?.takeIf { it.end == fills.last() }?.per100
     val per100 get() = if (auto) measured ?: consumption else consumption
-    /** Was gegen den neuen Eintrag spricht, null = nichts */
-    fun problem(km: Int, liters: Double?): String? { val last = fills.lastOrNull() ?: return null
-        if (km <= last.km) return tr(S.car_problem_km, thousands(last.km)); return if (liters == null || liters <= 0 || liters > MAX_FILL) tr(S.car_problem_liters) else null }
-    /** Auffälliger Verbrauch seit dem letzten Eintrag: Tippfehler oder Teilbetankung, das weiß nur der Nutzer */
-    fun doubt(km: Int, liters: Double): String? { val last = fills.lastOrNull() ?: return null; val use = liters * 100 / (km - last.km); return if (use in PLAUSIBLE) null else tr(S.car_problem_use, num(use)) }
+    val total get() = Sums(fills, all)
+    /** neueste zuerst */
+    fun months(): List<Pair<YearMonth, Sums>> { val l = all.groupBy { YearMonth.from(it.end.day) }; return fills.groupBy { YearMonth.from(it.day) }.map { (m, f) -> m to Sums(f, l[m].orEmpty()) }.sortedByDescending { it.first } }
+    /** [old]: bisheriger Eintrag, den [f] ersetzt */
+    fun put(f: Fill, old: Fill?) = copy(fills = (fills.filter { it != old && it.km != f.km } + f).sortedBy { it.km })
+    private fun around(f: Fill, old: Fill?) = fills.filter { it != old }.let { l -> l.lastOrNull { it.km < f.km } to l.firstOrNull { it.km > f.km } }
+    /** Was gegen den Eintrag spricht, null = nichts */
+    fun problem(f: Fill, old: Fill? = null): String? { val (before, after) = around(f, old)
+        if (fills.any { it != old && it.km == f.km }) return tr(S.fill_same)
+        if (before != null && before.day > f.day || after != null && after.day < f.day) return tr(S.fill_order)
+        if (before == null && after != null && after.liters <= 0) return tr(S.fill_start_liters, thousands(after.km)) // wird vom Startpunkt zur gewöhnlichen Tankfüllung
+        return if (f.liters < 0 || f.liters > MAX_FILL || f.liters == 0.0 && (before != null || f.cost != null)) tr(S.car_problem_liters) else null }
+    /** Auffälliges: Tippfehler oder Teilbetankung, das weiß nur der Nutzer */
+    fun doubt(f: Fill, old: Fill? = null): String? { val (before, after) = around(f, old) // auch die Strecke danach ändert sich
+        val use = listOfNotNull(before?.takeIf { !f.gap }?.let { Leg(it, f).per100 }, after?.takeIf { !it.gap }?.let { Leg(f, it).per100 }).firstOrNull { it !in PLAUSIBLE }
+        return listOfNotNull(use?.let { tr(S.car_problem_use, num(it)) }, f.price?.takeIf { it !in .5..5.0 }?.let { tr(S.fill_price_odd, num(it, 3)) }).joinToString(" ").ifEmpty { null } }
 }
+fun money(cents: Number) = "%,.2f €".format(loc, cents.toDouble() / 100)
+fun date(d: LocalDate): String = d.format(java.time.format.DateTimeFormatter.ofPattern(if (point == ',') "dd.MM.yyyy" else "d MMM yyyy", loc))
+fun month(m: YearMonth): String = m.format(java.time.format.DateTimeFormatter.ofPattern("LLLL yyyy", loc))
 fun thousands(n: Int) = "%,d".format(loc, n)
 
 /** ausgeblendete Tankstelle, Name und Adresse nur für die Liste in den Einstellungen */
@@ -118,6 +160,13 @@ data class AppData(
     val fuel get() = car?.fuel ?: settings.fuel
     val liters get() = car?.liters ?: settings.liters
     val per100 get() = car?.per100 ?: settings.consumption
+    val carTab get() = car != null && settings.carTab
+    /** Start-Tab, sofern es ihn gerade gibt */
+    val home get() = settings.start.takeIf { it != 3 || carTab } ?: 0
+    /** Startpunkt der Anfahrt beim Ort [p], null = unbekannt: Die Mitte eines gesuchten Ortes sagt nichts darüber, wo der Nutzer losfährt */
+    fun origin(p: Place?, located: Boolean): Origin? { val o = settings.origin; if (o != null && !o.gps) return o
+        return p?.takeIf { it.gps }?.here() ?: if (located) o ?: places.firstOrNull { it.gps }?.here() else null }
+    private fun Place.here() = Origin("", lat, lng, true)
     fun hides(id: String) = hidden.any { it.id == id }
     fun name(s: Station) = names[s.id] ?: s.title
     fun web(s: Station) = webs[s.id] ?: brandSite(s)
@@ -155,7 +204,8 @@ fun Station.lacks(f: Fuel) = price(f) == null && Fuel.entries.any { price(it) !=
 /** Durchschnitt der geöffneten Tankstellen in Zehntelcent */
 fun average(prices: List<Int>): Int? = if (prices.isEmpty()) null else prices.average().roundToInt()
 
-class Entry(val s: Station, val km: Double, val open: Boolean)
+/** [km] ab der Mitte des Ortes, [trip] ab dem Startpunkt */
+class Entry(val s: Station, val km: Double, val open: Boolean, val trip: Double? = null)
 
 /** Geschlossene und preislose Tankstellen bleiben sichtbar, stehen aber hinten. */
 fun arrange(list: List<Entry>, set: Settings): List<Entry> {
@@ -163,7 +213,7 @@ fun arrange(list: List<Entry>, set: Settings): List<Entry> {
     val cmp = when (set.sort) {
         Sort.DISTANCE -> compareBy<Entry> { it.km }
         Sort.PRICE -> compareBy<Entry> { it.s.price(f) == null }.thenBy { !it.open }.thenBy { it.s.price(f) }.thenBy { it.km }
-        Sort.TOTAL -> compareBy<Entry> { it.s.price(f) == null }.thenBy { !it.open }.thenBy { e -> e.s.price(f)?.let { effectivePrice(it, e.km, set.liters, set.consumption) } }
+        Sort.TOTAL -> compareBy<Entry> { it.s.price(f) == null }.thenBy { !it.open }.thenBy { e -> e.s.price(f)?.let { effectivePrice(it, e.trip ?: 0.0, set.liters, set.consumption) } }
     }
     return list.filter { (set.showLacking || !it.s.lacks(f)) && (!set.onlyOpen || it.open) && (set.brands.isEmpty() || it.s.brandKey in set.brands) }.sortedWith(cmp)
 }

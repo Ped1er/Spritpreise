@@ -1,5 +1,14 @@
 # Änderungen
 
+## 1.6 (29.12.2026)
+
+- Tankbuch je Fahrzeug in einem eigenen Tab: Kilometerstand, Liter, Betrag und Datum eintragen, nachtragen, ändern und löschen. „Neu beginnen“ entfällt dafür, bisherige Einträge bleiben erhalten.
+- Verbrauch der letzten Tankfüllung und insgesamt
+- Kosten auf 100 km, Durchschnittspreis und gefahrene Strecke, dazu Verbrauch und Kosten pro Monat
+- Vergessene Tankfüllungen lassen sich markieren, damit sie den Verbrauch nicht verfälschen
+- Der Tab lässt sich in den Einstellungen abschalten und als Start-Tab wählen
+- Preis inkl. Anfahrt rechnet ab einem Startpunkt: dem eigenen Standort oder einer Adresse. Bisher zählte die Mitte des gesuchten Orts. Ohne Startpunkt sortiert die App nach Preis und fragt beim Auswählen danach.
+
 ## 1.5 (29.12.2026)
 
 - App jetzt auch auf Englisch: Sprache wählbar zwischen System, Deutsch und Englisch

@@ -60,7 +60,11 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
         else {
             val cache = core.caches[place.id]; val load = core.loads[place.id] ?: Load()
             val clockNow = remember(now) { LocalDateTime.now(BERLIN) }
-            val all = remember(cache, d.hours, d.hidden, core.official.size, now) { cache?.stations.orEmpty().filter { !d.hides(it.id) }.map { Entry(it, distanceKm(place.lat, place.lng, it.lat, it.lng), openInfo(it, d.hours[it.id], core.official[it.id], clockNow, now).open) } }
+            val from = core.origin(place)
+            // Anfahrt vom eigenen Standort zu einem anderen Ort: Den Standort bestimmt sonst niemand neu
+            val scope = rememberCoroutineScope(); val locate = nav.tab == 0 && set.sort == Sort.TOTAL && !place.gps && from?.gps == true
+            androidx.lifecycle.compose.LifecycleStartEffect(place.id, locate, cache?.at) { val job = if (locate) scope.launch { try { core.relocate() } catch (_: ApiException) {} } else null; onStopOrDispose { job?.cancel() } }
+            val all = remember(cache, d.hours, d.hidden, core.official.size, now, from) { cache?.stations.orEmpty().filter { !d.hides(it.id) }.map { Entry(it, distanceKm(place.lat, place.lng, it.lat, it.lng), openInfo(it, d.hours[it.id], core.official[it.id], clockNow, now).open, from?.let { o -> distanceKm(o.lat, o.lng, it.lat, it.lng) }) } }
             val list = remember(all, set) { arrange(all, set) }
             // Vergleich immer mit allen geöffneten, auch wenn ein Filter aktiv ist
             val prices = remember(all, set.fuel) { all.filter { it.open }.mapNotNull { it.s.price(set.fuel) } }
@@ -68,7 +72,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                 if (maxWidth >= 600.dp && set.showMap) Row { StationMapGuard(core, list, prices, nav, place, 0.dp, Modifier.weight(1f).fillMaxHeight()) {}; StationList(core, nav, place, list, all, load, now, Modifier.width(380.dp).fillMaxHeight(), rememberLazyListState(), {}) { options = true } }
                 else if (!set.showMap) StationList(core, nav, place, list, all, load, now, Modifier.fillMaxSize(), rememberLazyListState(), null) { options = true }
                 else {
-                    val scope = rememberCoroutineScope(); val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>(); val sheet = remember { Sheet(scope, spec) }; val ls = rememberLazyListState()
+                    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>(); val sheet = remember { Sheet(scope, spec) }; val ls = rememberLazyListState()
                     val full = constraints.maxHeight.toFloat(); val peek = with(LocalDensity.current) { 150.dp.toPx() }
                     sheet.layout(listOf(0f, full * .46f, (full - peek).coerceAtLeast(full * .5f)))
                     val covered = with(LocalDensity.current) { (full - sheet.stops[if (sheet.stop == 0) 1 else sheet.stop]).toDp() }
@@ -130,6 +134,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             TextButton(onOptions) { Ic(R.ic_swap_vert, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(when (set.sort) { Sort.PRICE -> tr(S.price); Sort.DISTANCE -> tr(S.distance); Sort.TOTAL -> tr(S.with_trip) } + if (set.onlyOpen || set.brands.isNotEmpty()) tr(S.and_filter) else "") }
             RefreshButton(load.busy) { core.refresh() }
         }
+        if (set.sort == Sort.TOTAL) core.origin(place)?.let { Text(tr(S.trip_from, it.label), Modifier.padding(start = 8.dp, bottom = 8.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         LazyColumn(Modifier.weight(1f), ls, PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             item("kopf") { Column { if (place.id in core.data.placeAlarms) MuteCard(Modifier.padding(bottom = 8.dp)); LoadCard(load, nav, { core.dismiss(place.id) }, (core::force).takeIf { !set.strict }) { core.refresh() }
                 if (cache == null && !set.auto && load == Load()) Hint(tr(S.hint_manual))
@@ -169,14 +174,14 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) { Text(core.data.name(s), Modifier.weight(1f, false), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis); if (core.isFav(s.id)) { Spacer(Modifier.width(4.dp)); Ic(R.ic_star_fill, tr(S.fav), Modifier.size(16.dp), cs.primary) } }
-                Text("${km(e.km)} · ${s.streetLine.ifBlank { s.place }}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${km(e.trip?.takeIf { set.sort == Sort.TOTAL } ?: e.km)} · ${s.streetLine.ifBlank { s.place }}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val clock = LocalDateTime.now(BERLIN); Text(info.label(clock, set.closingSoon) + if (info.own) tr(S.own_time) else "", style = MaterialTheme.typography.bodySmall, color = if (info.open && info.closing(clock, set.closingSoon) == null) cs.onSurfaceVariant else cs.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(12.dp))
             Column(horizontalAlignment = Alignment.End) {
                 val lv = LocalLevels.current
                 Surface(shape = RoundedCornerShape(16.dp), color = level?.let { lv.bg[it] } ?: cs.surfaceContainerHighest, contentColor = level?.let { lv.fg[it] } ?: cs.onSurfaceVariant) { PriceText(p, MaterialTheme.typography.titleLargeEmphasized.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(10.dp, 4.dp)) }
-                if (p != null) Text(when { set.sort == Sort.TOTAL -> tr(S.trip_price, euro(effectivePrice(p, e.km, set.liters, set.consumption).roundToInt())); best != null && e.open && p == best -> tr(S.cheapest); best != null && e.open && p > best -> "+${cents(p - best)}"; else -> "" }, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                if (p != null) Text(when { set.sort == Sort.TOTAL -> tr(S.trip_price, euro(effectivePrice(p, e.trip ?: 0.0, set.liters, set.consumption).roundToInt())); best != null && e.open && p == best -> tr(S.cheapest); best != null && e.open && p > best -> "+${cents(p - best)}"; else -> "" }, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
             }
             IconButton(onInfo, modifier = Modifier.padding(start = 4.dp).offset(x = 8.dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_info, tr(S.details_of, core.data.name(s)), tint = cs.primary) }
         }
@@ -190,11 +195,14 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 }
 
 /** Kraftstoff umschalten (vorübergehend); bei mehreren Fahrzeugen steht das gewählte davor */
-@Composable fun FuelChoice(core: Core, modifier: Modifier) = Row(modifier, verticalAlignment = Alignment.CenterVertically) { val car = core.data.car; val l = core.data.vehicles
+@Composable fun FuelChoice(core: Core, modifier: Modifier) = Row(modifier, verticalAlignment = Alignment.CenterVertically) { CarSwitch(core)
+    Choice(Fuel.entries, core.fuel, { it.label }, Modifier.weight(1f), tr(S.fuel)) { core.pick(it) }
+}
+/** Fahrzeug wechseln, erst ab zweien sichtbar */
+@Composable fun CarSwitch(core: Core) { val car = core.data.car; val l = core.data.vehicles
     if (car != null && l.size > 1) { var open by remember { mutableStateOf(false) }; val desc = tr(S.car_switch, car.name)
         Box(Modifier.padding(end = 8.dp)) { FilledTonalButton({ open = true }, modifier = Modifier.semantics { contentDescription = desc }, shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = 12.dp)) { Ic(R.ic_directions_car, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(car.name, Modifier.widthIn(max = 72.dp).clearAndSetSemantics { }, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             DropdownMenu(open, { open = false }) { l.forEach { v -> DropdownMenuItem({ Text("${v.name} · ${v.fuel.short}") }, { open = false; core.selectVehicle(v.id) }, Modifier.semantics { selected = v.id == car.id }, trailingIcon = { if (v.id == car.id) Ic(R.ic_check) }) } } } }
-    Choice(Fuel.entries, core.fuel, { it.label }, Modifier.weight(1f), tr(S.fuel)) { core.pick(it) }
 }
 /** Ersparnis gegenüber dem Durchschnitt und letzte Preisänderung, soweit bekannt */
 @Composable fun PriceNotes(s: Station, set: Settings, mean: Int?, now: Long, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) { val p = s.price(set.fuel) ?: return; val change = s.changes[set.fuel]
@@ -210,16 +218,46 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     val set = core.view; var r by remember(place.id) { mutableFloatStateOf(place.radius.toFloat()) }
     // Erst beim Schließen übernehmen, damit nicht jeder Zwischenwert eine Abfrage auslöst
     val current by rememberUpdatedState(place); DisposableEffect(Unit) { onDispose { if (r.roundToInt() != current.radius) core.changePlace(current.copy(radius = r.roundToInt())) } }
+    val from = core.origin(place); var ask by rememberSaveable { mutableStateOf(false) }; if (ask) OriginSheet(core) { ask = false }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
         Text(tr(S.options), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.headlineSmallEmphasized)
-        Section(tr(S.sort_by)); Sort.entries.forEachIndexed { i, s -> Segment(i, 3, Modifier.padding(bottom = 2.dp).semantics { selected = set.sort == s }, { core.settings { it.copy(sort = s) } }, if (set.sort == s) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(s.label); if (s == Sort.TOTAL) Text(tr(S.sort_total_text, set.liters, num(set.consumption)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; if (set.sort == s) Ic(R.ic_check) } } }
+        Section(tr(S.sort_by)); Sort.entries.forEachIndexed { i, s -> Segment(i, 3, Modifier.padding(bottom = 2.dp).semantics { selected = set.sort == s }, { if (s == Sort.TOTAL && from == null) ask = true else core.settings { it.copy(sort = s) } }, if (set.sort == s) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(s.label); if (s == Sort.TOTAL) Text(if (from == null) tr(S.origin_needed) else tr(S.sort_total_text, set.liters, num(set.consumption)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; if (set.sort == s) Ic(R.ic_check) } } }
+        if (from != null && set.sort == Sort.TOTAL) { Section(tr(S.origin)); Segment(0, 1, onClick = { ask = true }, color = MaterialTheme.colorScheme.surfaceContainerHigh) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(if (from.gps) R.ic_my_location else R.ic_location_on); Text(from.label, Modifier.weight(1f).padding(horizontal = 16.dp), maxLines = 1, overflow = TextOverflow.Ellipsis); Ic(R.ic_edit, tr(S.origin_choose)) } } }
         Section(tr(S.radius_n, r.roundToInt())); Slider(r, { r = it }, Modifier.semantics { contentDescription = tr(S.radius) }, valueRange = 1f..25f, steps = 23)
         Section(tr(S.filter)); Segment(0, 1, onClick = { core.settings { it.copy(onlyOpen = !it.onlyOpen) } }, on = set.onlyOpen, color = MaterialTheme.colorScheme.surfaceContainerHigh) { Row(verticalAlignment = Alignment.CenterVertically) { Text(tr(S.only_open), Modifier.weight(1f)); Switch(set.onlyOpen, null) } }
         val brands = (all.groupingBy { it.s.brandKey }.eachCount().toList().sortedByDescending { it.second }.map { it.first } + set.brands).distinct()
         if (brands.isNotEmpty()) { Section(tr(S.brands) + if (set.brands.isEmpty()) tr(S.all_paren) else ""); FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { brands.forEach { b -> FilterChip(b in set.brands, { core.settings { it.copy(brands = if (b in it.brands) it.brands - b else it.brands + b) } }, { Text(all.firstOrNull { it.s.brandKey == b }?.s?.title ?: b) }) }; if (set.brands.isNotEmpty()) TextButton({ core.settings { it.copy(brands = emptySet()) } }) { Text(tr(S.show_all)) } } }
     }
 }
+
+/** Startpunkt der Anfahrt: eigener Standort, gesuchte Adresse oder ein gespeicherter Ort */
+@Composable private fun OriginSheet(core: Core, onClose: () -> Unit) { val scope = rememberCoroutineScope(); val high = MaterialTheme.colorScheme.surfaceContainerHigh
+    var q by rememberSaveable { mutableStateOf("") }; var hits by remember { mutableStateOf<List<Found>>(emptyList()) }; var info by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
+    fun use(name: String, lat: Double, lng: Double) { core.settings { it.copy(sort = Sort.TOTAL, origin = Origin(name, lat, lng)) }; onClose() }
+    fun gps() { busy = true; info = tr(S.locating); scope.launch { try { val (a, b) = core.locate(); core.settings { it.copy(sort = Sort.TOTAL, origin = Origin("", a, b, true)) }; onClose() } catch (e: ApiException) { info = e.message } finally { busy = false } } }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (it.values.any { v -> v }) gps() else info = tr(S.origin_denied) }
+    var typed by remember { mutableStateOf(false) } // eine Meldung zum Standort bleibt beim Öffnen stehen
+    LaunchedEffect(q) { hits = emptyList(); if (typed) info = null; val t = q.trim(); if (t.length < 3) return@LaunchedEffect; typed = true; delay(500); busy = true
+        try { hits = Api.search(t); if (hits.isEmpty()) info = tr(S.search_none) } catch (e: ApiException) { info = e.message } finally { busy = false } }
+    ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Text(tr(S.origin_choose), Modifier.padding(start = 8.dp, bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized)
+        SearchField(q, busy) { q = it }
+        info?.let { Text(it, Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp).semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.onSurfaceVariant) }
+        LazyColumn(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (q.trim().length >= 3) items(hits.size) { i -> val h = hits[i]; Segment(i, hits.size, onClick = { use(h.name, h.lat, h.lng) }, color = high) { Text(h.name, style = MaterialTheme.typography.titleMedium); if (h.detail.isNotEmpty()) Text(h.detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) } }
+            else {
+                item { Segment(0, 1, Modifier.padding(bottom = 12.dp), { if (busy) Unit else if (core.mayLocate()) gps() else ask.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) }, MaterialTheme.colorScheme.primaryContainer) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_my_location); Spacer(Modifier.width(16.dp)); Column { Text(tr(S.gps_use), style = MaterialTheme.typography.titleMedium); Text(tr(S.gps_use_text), style = MaterialTheme.typography.bodySmall) } } } }
+                val l = core.data.places.filter { !it.gps }
+                items(l.size, { l[it].id }) { i -> val p = l[i]; Segment(i, l.size, onClick = { use(p.name, p.lat, p.lng) }, color = high) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_location_on); Spacer(Modifier.width(16.dp)); Text(p.name) } } }
+                item { Text(tr(S.origin_privacy), Modifier.padding(16.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+            }
+        } } }
+}
+
+@Composable private fun SearchField(q: String, busy: Boolean, set: (String) -> Unit) { val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    TextField(q, set, Modifier.fillMaxWidth(), placeholder = { Text(tr(S.search_hint)) }, leadingIcon = { Ic(R.ic_search) }, trailingIcon = { if (busy) LoadingIndicator(Modifier.size(32.dp)) else if (q.isNotEmpty()) IconButton({ set("") }) { Ic(R.ic_close, tr(S.search_clear)) } }, singleLine = true, shape = CircleShape,
+        colors = TextFieldDefaults.colors(focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })) }
 
 @Composable private fun PlacesSheet(core: Core, onClose: () -> Unit) {
     val state = rememberModalBottomSheetState(true); val scope = rememberCoroutineScope(); val focus = androidx.compose.ui.platform.LocalFocusManager.current
@@ -233,8 +271,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     ModalBottomSheet(onClose, sheetState = state) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Text(tr(S.places), Modifier.padding(start = 8.dp, bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized)
-            TextField(q, { q = it }, Modifier.fillMaxWidth(), placeholder = { Text(tr(S.search_hint)) }, leadingIcon = { Ic(R.ic_search) }, trailingIcon = { if (busy) LoadingIndicator(Modifier.size(32.dp)) else if (q.isNotEmpty()) IconButton({ q = "" }) { Ic(R.ic_close, tr(S.search_clear)) } }, singleLine = true, shape = CircleShape,
-                colors = TextFieldDefaults.colors(focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }))
+            SearchField(q, busy) { q = it }
             info?.let { Text(it, Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp).semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.onSurfaceVariant) }
             LazyColumn(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (q.trim().length >= 3) items(hits.size) { i -> val h = hits[i]; Segment(i, hits.size, onClick = { close(core.addPlace(h.name, h.lat, h.lng, 5).id) }, color = MaterialTheme.colorScheme.surfaceContainerHigh) { Text(h.name, style = MaterialTheme.typography.titleMedium); if (h.detail.isNotEmpty()) Text(h.detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) } }

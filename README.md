@@ -20,8 +20,9 @@ Die Bilder zeigen den Demo-Modus mit erfundenen Preisen.
 - **Öffnungszeiten:** kommen für alle Tankstellen mit, auf Wunsch mit Hinweis kurz vor Ladenschluss
 - **Durchschnittspreis** im Umkreis, Ersparnis in Euro und letzte Preisänderung je Tankstelle
 - **Fahrzeuge:** auf Wunsch mehrere, jeweils mit Kraftstoff, Tankmenge und Verbrauch, der sich auch aus Kilometerstand und getankten Litern berechnen lässt
+- **Tankbuch:** Tankfüllungen je Fahrzeug mit Verbrauch und Kosten, insgesamt und pro Monat, in einem eigenen, abschaltbaren Tab
 - **Aktualisierung:** automatisch oder auf Knopfdruck, Orte und Favoriten in der Nähe kommen mit derselben Anfrage mit
-- **Sortierung:** nach Preis, Entfernung oder Preis inklusive Anfahrt
+- **Sortierung:** nach Preis, Entfernung oder Preis inklusive Anfahrt ab dem eigenen Standort oder einer Adresse
 - **Widgets:** für Favoriten und für einzelne Orte, mit eigenem Kraftstoff und auf Wunsch transparentem Hintergrund
 - **Favoriten:** mit eigenen Namen, Notizen und Öffnungszeiten
 - **Ausblenden:** Tankstellen, die nicht in Frage kommen, verschwinden aus Liste, Karte, Durchschnitt und Umkreis-Alarm
