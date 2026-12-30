@@ -53,6 +53,7 @@ private fun Core.entryName(s: Station) = listOf(data.name(s), s.streetLine).filt
         LaunchedEffect(spot, now) { val s = core.spot.takeIf { looked }?.at /* frisch gelesen: Beim Neuaufbau kann es eben verfallen sein */; if (s != null && now && !own && !found) { station = s.id; name = core.entryName(s); found = true } } }
     val focused = rememberSaveable { mutableStateOf(false) }; val scroll = rememberScrollState()
     fun close() { core.stopSeeking(); onClose() }
+    var note by rememberSaveable { mutableStateOf(old?.note.orEmpty()) }; var photo by rememberSaveable { mutableStateOf(old?.photo) }; val receipt = rememberReceipt(core, photo, { err = it }) { photo = it; err = null }
     val here = station?.let(core::station)
     // Von einer anderen als der hier geöffneten Tankstelle ist unklar, ob der jetzige Preis der bezahlte ist: Dann zählt er erst nach dem Antippen
     if (now && here != null && !found && here.id != at) LaunchedEffect(here.id) { core.freshen(here) } // die Detailseite lädt selbst
@@ -71,7 +72,7 @@ private fun Core.entryName(s: Station) = listOf(data.name(s), s.streetLine).filt
         noTwo = amount == null || !start && !plain && paid == null
         if (noKm || noTwo) { err = listOfNotNull(if (noKm) tr(S.fill_need_km) + "." else null, if (!noTwo) null else tr(if (old != null && old.cost == null) S.fill_need_liters else S.fill_need_two)).joinToString(" "); return }
         val d = LocalDate.ofEpochDay(day); val time = if (old != null && old.day == d) old.at else noon(d)
-        val f = Fill(time, k!!, amount!!, paid?.let { Math.round(it * 100).toInt() }?.takeIf { it > 0 }, gap && !first, station, name, false)
+        val f = Fill(time, k!!, amount!!, paid?.let { Math.round(it * 100).toInt() }?.takeIf { it > 0 }, gap && !first, station, name, false, note.trim().ifEmpty { null }, photo)
         err = v.problem(f, old); if (err != null) return
         val same = old != null && old.sure && old.km == f.km && old.liters == f.liters
         if (!sure && !same) { err = v.doubt(f, old); if (err != null) { sure = true; shownAt = System.currentTimeMillis(); return } }
@@ -79,7 +80,7 @@ private fun Core.entryName(s: Station) = listOf(data.name(s), s.streetLine).filt
     if (delete) { AlertDialog({ delete = false }, { TextButton({ core.changeVehicle(v.id) { it.without(old!!) }; close() }) { Text(tr(S.delete)) } }, dismissButton = { TextButton({ delete = false }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.fill_delete_q)) }, text = { Text(tr(S.fill_delete_text)) }); return }
     if (choose) { StationPicker(core, spot?.stations.orEmpty(), { choose = false }) { id, n -> if (id != station) untake(); found = found && id == station; station = id; name = n; own = true; choose = false; changed() }; return }
     val asked = remember { FocusRequester() }
-    AlertDialog(::close, { Button({ save() }, colors = buttonColors()) { Text(tr(if (sure) S.enter_anyway else S.save)) } }, dismissButton = { if (old != null) TextButton({ delete = true }) { Text(tr(S.delete)) }; TextButton(::close) { Text(tr(S.cancel)) } }, title = { Column { Text(tr(if (old == null) S.fill_add else S.fill_edit)); if (core.data.vehicles.size > 1) Text(v.name, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }, properties = DialogProperties(dismissOnClickOutside = false), text = { val focus = LocalFocusManager.current
+    AlertDialog(::close, { Button({ save() }, enabled = !receipt.busy, colors = buttonColors()) { Text(tr(if (sure) S.enter_anyway else S.save)) } }, dismissButton = { if (old != null) TextButton({ delete = true }) { Text(tr(S.delete)) }; TextButton(::close) { Text(tr(S.cancel)) } }, title = { Column { Text(tr(if (old == null) S.fill_add else S.fill_edit)); if (core.data.vehicles.size > 1) Text(v.name, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }, properties = DialogProperties(dismissOnClickOutside = false), text = { val focus = LocalFocusManager.current
         LaunchedEffect(err) { if (err != null) { focus.clearFocus(); scroll.animateScrollTo(0) } } // Meldung nicht hinter der Tastatur verstecken
         LaunchedEffect(Unit) { if (old == null && !focused.value) { focused.value = true; asked.requestFocus() } }
         Column(Modifier.verticalScroll(scroll), Arrangement.spacedBy(12.dp)) {
@@ -98,6 +99,8 @@ private fun Core.entryName(s: Station) = listOf(data.name(s), s.streetLine).filt
         val n = name; if (n == null) OutlinedButton({ choose = true }) { Text(tr(S.fill_station)) } else Surface({ choose = true }, Modifier.fillMaxWidth().semantics { contentDescription = tr(S.fill_station_change, n) }, shape = segment(0, 1), color = cs.surfaceContainerHighest) { Row(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 4.dp)) { Text(n, maxLines = 2, overflow = TextOverflow.Ellipsis); if (found) Text(tr(S.fill_station_here), color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             IconButton({ untake(); station = null; name = null; found = false; own = true; changed() }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_close, tr(S.fill_station_remove)) } } }
+        OutlinedTextField(note, { note = it.replace('\n', ' ').take(MAX_NOTE) }, Modifier.fillMaxWidth(), label = { Text(tr(S.fill_note)) }, maxLines = 4, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
+        receipt.add()
         if (!opening) Row(Modifier.toggleable(gap, role = Role.Switch) { gap = it; changed() }, verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.fill_gap)); Text(tr(S.fill_gap_text), style = MaterialTheme.typography.bodySmall) }; Switch(gap, null, Modifier.padding(start = 12.dp)) }
     } })
     if (pick) { val limit = today.toEpochDay() * DAY; val years = 2000..today.year; val st = rememberDatePickerState(day * DAY, yearRange = years, selectableDates = object : SelectableDates { override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= limit; override fun isSelectableYear(year: Int) = year in years })

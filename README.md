@@ -13,6 +13,7 @@ Android-App für aktuelle Spritpreise in Deutschland, ohne Konto, Werbung und Tr
 <img src="docs/tankstelle.png" width="240" alt="Detailansicht einer Tankstelle">
 <img src="docs/favoriten.png" width="240" alt="Favoriten mit farbigen Preisen">
 <img src="docs/tankbuch.png" width="240" alt="Tankbuch mit Verbrauch und Kosten">
+<img src="docs/statistik.png" width="240" alt="Statistik mit Kosten und Preisen im Verlauf">
 <img src="docs/eintragen.png" width="240" alt="Tankfüllung eintragen mit grau berechneten Angaben">
 
 Alle Preise und Einträge auf den Bildern sind erfunden.
@@ -24,7 +25,9 @@ Alle Preise und Einträge auf den Bildern sind erfunden.
 - **Durchschnittspreis** im Umkreis, Ersparnis in Euro und letzte Preisänderung je Tankstelle
 - **Fahrzeuge:** auf Wunsch mehrere, jeweils mit Kraftstoff, Tankmenge und Verbrauch, der sich auch aus Kilometerstand und getankten Litern berechnen lässt
 - **Tankbuch:** Tankfüllungen je Fahrzeug mit Verbrauch und Kosten, insgesamt und pro Monat mit Diagramm, in einem eigenen, abschaltbaren Tab. Zwei von Liter, Betrag und Literpreis genügen, Teiltankungen erkennt die App selbst.
-- **Shortcuts:** langes Drücken auf das App-Symbol führt direkt zum Eintragen, zu Favoriten, Orten und mehr, frei wählbar
+- **Statistik:** Kosten, bezahlter Literpreis, Verbrauch, Kilometer und Liter als antippbare Diagramme in frei wählbaren Zeiträumen, mit Vergleich zum Vorjahr und Auswertung je Tankstelle
+- **Notiz und Kassenbon:** auf Wunsch je Tankfüllung, das Foto bleibt in der App und ihren Sicherungen
+- **Shortcuts:** langes Drücken auf das App-Symbol führt direkt zum Eintragen, zu Favoriten, Orten und mehr, frei wählbar. Dazu eine Kachel für die Schnelleinstellungen.
 - **CSV:** Tankbuch exportieren und importieren, ohne doppelte Einträge
 - **Aktualisierung:** automatisch oder auf Knopfdruck, Orte und Favoriten in der Nähe kommen mit derselben Anfrage mit
 - **Sortierung:** nach Preis, Entfernung oder Preis inklusive Anfahrt ab dem eigenen Standort oder einer Adresse
@@ -33,7 +36,7 @@ Alle Preise und Einträge auf den Bildern sind erfunden.
 - **Ausblenden:** Tankstellen, die nicht in Frage kommen, verschwinden aus Liste, Karte, Durchschnitt und Umkreis-Alarm
 - **Webseiten:** Seite der Marke oder eine selbst eingetragene Adresse
 - **Preisalarm:** Meldung, wenn ein Favorit oder die günstigste Tankstelle im Umkreis den Wunschpreis erreicht, mit Ruhezeit
-- **Sicherung:** Daten als Datei speichern und wieder einlesen, ohne API-Key
+- **Sicherung:** automatisch in einen gewählten Ordner oder von Hand als Datei, auf Wunsch mit Fotos, immer ohne API-Key
 - **Sprachen:** Deutsch und Englisch
 
 Alarme im Hintergrund brauchen einen eigenen API-Key und eine eingeschaltete Hintergrundabfrage.

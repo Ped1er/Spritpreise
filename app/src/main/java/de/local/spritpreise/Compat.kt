@@ -37,3 +37,6 @@ fun boldFont(): Typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(Type
 fun lightWallpaper(ctx: Context): Boolean = Build.VERSION.SDK_INT >= 27 && runCatching { WallpaperManager.getInstance(ctx).getWallpaperColors(WallpaperManager.FLAG_SYSTEM)?.let {
     if (Build.VERSION.SDK_INT >= 31) it.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0 else it.primaryColor.luminance() > .6f } }.getOrNull() == true
 fun onWallpaper(ctx: Context, f: () -> Unit) { if (Build.VERSION.SDK_INT >= 27) runCatching { WallpaperManager.getInstance(ctx).addOnColorsChangedListener({ _, _ -> f() }, Handler(ctx.mainLooper)) } }
+
+/** Fragt, ob die Kachel „Tankfüllung eintragen“ in die Schnelleinstellungen soll */
+@androidx.annotation.RequiresApi(33) fun addTile(c: Context) = c.getSystemService(StatusBarManager::class.java).requestAddTileService(ComponentName(c, FillTile::class.java), de.local.spritpreise.core.tr(R.string.fill_add), android.graphics.drawable.Icon.createWithResource(c, R.drawable.ic_local_gas_station), c.mainExecutor) { }

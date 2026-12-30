@@ -1,5 +1,6 @@
 package de.local.spritpreise.ui
 
+import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.*
@@ -28,8 +29,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.*
 
-/** Reiter „Fahrzeug“ mit Tankbuch */
-@Composable fun CarScreen(core: Core, nav: de.local.spritpreise.Nav) { val car = core.data.car ?: return; val cs = MaterialTheme.colorScheme
+/** Reiter „Fahrzeug“: Tankbuch und Statistik */
+@Composable fun CarScreen(core: Core, nav: de.local.spritpreise.Nav) { val car = core.data.car ?: return; val motion = MaterialTheme.motionScheme; val saved = rememberSaveableStateHolder()
+    LaunchedEffect(nav.stats) { if (!nav.stats) saved.removeState(true) } // beim nächsten Öffnen wieder von oben
+    AnimatedContent(nav.stats, transitionSpec = { val dir = if (targetState) 1 else -1
+        (fadeIn(motion.defaultEffectsSpec()) + slideInHorizontally(motion.defaultSpatialSpec()) { dir * it / 8 }) togetherWith fadeOut(motion.fastEffectsSpec()) using null }, label = "statistik") { on -> saved.SaveableStateProvider(on) { if (on) StatsScreen(core, car) { nav.stats = false } else BookScreen(core, nav, car) } } }
+@Composable private fun BookScreen(core: Core, nav: de.local.spritpreise.Nav, car: Vehicle) { val cs = MaterialTheme.colorScheme
     var setup by rememberSaveable { mutableStateOf(false) }; var edit by rememberSaveable(car.id) { mutableStateOf<Int?>(null) }
     OnOpened { setup = false; edit = null }
     val csv = rememberCsv(core, car) { t -> core.scope.launch { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(t) } }
@@ -44,6 +49,7 @@ import kotlinx.coroutines.*
             if (fills.isEmpty()) item("leer") { Hint(tr(S.fill_first)) } else {
                 car.book.missing.firstOrNull()?.let { f -> item("fehlt") { Missing(core, car, f) } }
                 item("gesamt") { Tiles(car, total) }
+                if (total.liters > 0) item("statistik") { Segment(0, 1, Modifier.padding(vertical = 8.dp), { nav.stats = true }) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_bar_chart); Spacer(Modifier.width(16.dp)); Column(Modifier.weight(1f)) { Text(tr(S.stats), style = MaterialTheme.typography.titleMedium); Note(tr(S.stats_text)) } } } }
                 if (car.book.open) item("teil") { Row(Modifier.padding(16.dp, 12.dp)) { Ic(R.ic_info, null, Modifier.size(20.dp), cs.onSurfaceVariant); Spacer(Modifier.width(12.dp)); Note(tr(S.partial_open)) } }
                 val bars = lastMonths(months); if (bars.count { it.second > 0 } > 2) item("verlauf") { Bars(bars) }
                 if (months.isNotEmpty()) item("monate") { Section(tr(S.per_month)) }
@@ -90,10 +96,12 @@ internal fun lastMonths(l: List<Pair<YearMonth, Sums>>): List<Pair<YearMonth, Lo
 @Composable private fun Note(t: String) = Text(t, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 private fun details(s: Sums) = listOfNotNull(if (s.liters > 0) tr(S.liters_l, num(s.liters, 2)) else null, if (s.km > 0) tr(S.km_n, thousands(s.km)) else null, s.per100?.let { tr(S.per_100, num(it)) }).joinToString(" · ")
 
-@Composable fun FillRow(car: Vehicle, f: Fill, i: Int, n: Int, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier, onClick: () -> Unit) { val s = car.book.section(f)
+@Composable fun FillRow(car: Vehicle, f: Fill, i: Int, n: Int, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier, /** Fahrzeug nennen */ name: Boolean = false, onClick: () -> Unit) { val s = car.book.section(f)
     val use = when { f == car.fills.first() -> tr(S.start_point); f.gap -> tr(S.missed); s != null && s.legs.size > 1 -> tr(S.over_n, num(s.per100), s.legs.size); s != null -> tr(S.per_100, num(s.per100)); f.km in car.book.vague -> tr(S.vague); f.km in car.book.partial -> tr(S.partial); car.lacks(f) -> tr(S.missing_mark); else -> null }
     Segment(i, n, modifier, onClick, color) { Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { Text("${date(f.day)} · ${tr(S.km_n, thousands(f.km))}"); Note(listOfNotNull(if (f.liters > 0) tr(S.liters_l, num(f.liters, 2)) else null, f.price?.let { tr(S.per_liter, num(it, 3)) }, use).joinToString(" · ")); f.name?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+        Column(Modifier.weight(1f)) { if (name) Text(car.name, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium); Text("${date(f.day)} · ${tr(S.km_n, thousands(f.km))}"); Note(listOfNotNull(if (f.liters > 0) tr(S.liters_l, num(f.liters, 2)) else null, f.price?.let { tr(S.per_liter, num(it, 3)) }, use).joinToString(" · ")); f.name?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            f.note?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) } }
+        if (f.photo != null) Ic(R.ic_receipt_long, tr(S.photo), Modifier.padding(horizontal = 8.dp).size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
         f.cost?.let { Text(money(it), style = MaterialTheme.typography.titleMedium) } } } }
 
 /** Rückfrage, wenn eine Strecke auch mit Teiltankungen nicht aufgeht */
@@ -117,7 +125,7 @@ private fun details(s: Sums) = listOfNotNull(if (s.liters > 0) tr(S.liters_l, nu
     AlertDialog(onClose, { if (r != null && r.new > 0) Button({ core.changeVehicle(car.id) { r.vehicle }; say(tr(S.csv_done, r.new)); onClose() }, colors = buttonColors()) { Text(tr(S.csv_do, r.new)) } }, dismissButton = { TextButton(onClose) { Text(tr(if (r == null || r.new > 0) S.cancel else S.done)) } }, title = { Text(tr(S.csv_to, car.name)) }, text = { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
         if (fail != null) Text(fail, color = MaterialTheme.colorScheme.error) else if (r == null) LoadingIndicator(Modifier.align(Alignment.CenterHorizontally)) else {
             @Composable fun Lines(l: List<String>) { Column(Modifier.padding(start = 12.dp)) { l.take(20).forEach { Note(it) }; if (l.size > 20) Note(tr(S.csv_more, l.size - 20)) } }
-            fun short(f: Fill) = listOfNotNull(date(f.day), tr(S.liters_l, num(f.liters, 2)), f.cost?.let { money(it) }).joinToString(", ")
+            fun short(f: Fill) = listOfNotNull(date(f.day), tr(S.liters_l, num(f.liters, 2)), f.cost?.let { money(it) }, f.note).joinToString(", ")
             Text(tr(S.csv_new, r.new), style = MaterialTheme.typography.titleMedium); if (r.new == 0) Note(tr(S.csv_nothing)); if (r.same > 0) Text(tr(S.csv_same, r.same))
             if (r.differs.isNotEmpty()) { Text(tr(S.csv_differs, r.differs.size)); Lines(r.differs.map { tr(S.csv_differs_line, thousands(it.old.km), short(it.old), short(it.new)) }) }
             if (r.twins.isNotEmpty() || twins) { if (r.twins.isNotEmpty()) { Text(tr(S.csv_twins, r.twins.size)); Lines(r.twins.map { "${tr(S.km_n, thousands(it.km))}: ${short(it)}" }) }

@@ -43,5 +43,13 @@
         <activity android:name=".WidgetSetup" android:exported="true" android:excludeFromRecents="true" android:taskAffinity="">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
         </activity>
+        <!-- Kachel „Tankfüllung eintragen“ -->
+        <service android:name=".FillTile" android:exported="true" android:icon="@drawable/ic_local_gas_station" android:label="@string/fill_add" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <!-- Nur für die Datei, in die die Kamera-App das Belegfoto schreibt -->
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.dateien" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/dateien" />
+        </provider>
     </application>
 </manifest>

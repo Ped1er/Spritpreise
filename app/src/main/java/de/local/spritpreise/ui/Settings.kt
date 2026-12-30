@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.*
 import androidx.compose.animation.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -12,7 +13,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
@@ -66,7 +69,7 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = side(16.dp)).padding(top = 12.dp, bottom = 24.dp), Arrangement.spacedBy(2.dp)) {
             if (page == null) { Text(tr(S.settings), Modifier.padding(start = 4.dp, bottom = 16.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized)
                 Page.entries.forEachIndexed { i, p -> Segment(i, Page.entries.size, onClick = { nav.page = p }) { Row(verticalAlignment = Alignment.CenterVertically) { Surface(Modifier.size(40.dp), CircleShape, MaterialTheme.colorScheme.secondaryContainer) { Box(contentAlignment = Alignment.Center) { Ic(p.icon, null, Modifier.size(22.dp)) } }; Spacer(Modifier.width(16.dp))
-                    Column { Text(tr(p.title), style = MaterialTheme.typography.titleMedium); Sub(if (p == Page.CARS) (core.data.car?.let { "${it.name} · " } ?: "") + "${core.data.fuel.label} · ${tr(S.per_100, num(core.data.per100))}" else tr(p.text)) } } } }
+                    Column { Text(tr(p.title), style = MaterialTheme.typography.titleMedium); Sub(if (p == Page.CARS) (core.data.car?.let { "${it.name} · " } ?: "") + "${core.data.fuel.label} · ${tr(S.per_100, num(core.data.per100))}" else if (p == Page.DATA && (core.backups.error != null || core.backups.homeless)) tr(S.auto_alert) else tr(p.text)) } } } }
             } else { Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) { IconButton({ nav.page = null }, modifier = Modifier.offset(x = (-8).dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_arrow_back, tr(S.back)) }; Text(tr(page.title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized) }
                 when (page) { Page.PRICES -> PricesPage(core, nav); Page.ALARMS -> AlarmsPage(core); Page.CARS -> CarsPage(core, nav); Page.LOOK -> LookPage(core); Page.WIDGETS -> WidgetsPage(core); Page.DATA -> DataPage(core, ::say) } }
         } } }
@@ -153,8 +156,12 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 
 @Composable private fun WidgetsPage(core: Core) { val set = core.data.settings
     Segment(0, 1) { Text(tr(S.backdrop)); Sub(tr(when (set.widgets) { Backdrop.FULL -> S.backdrop_full; Backdrop.TINT -> S.backdrop_tint; Backdrop.CLEAR -> S.backdrop_clear }), Modifier.padding(bottom = 8.dp)); Choice(Backdrop.entries, set.widgets, { it.label }, Modifier.fillMaxWidth(), tr(S.backdrop)) { b -> core.settings { it.copy(widgets = b) } } }
-    Hint(tr(S.widgets_how)); Shortcuts(core)
+    Hint(tr(S.widgets_how)); TileHint(); Shortcuts(core)
 }
+
+/** Ab Android 13 lässt sich die Kachel direkt hinzufügen, davor nur in den Schnelleinstellungen selbst */
+@Composable private fun TileHint() { val ctx = LocalContext.current; Section(tr(S.tile)); val add = if (android.os.Build.VERSION.SDK_INT >= 33) { { de.local.spritpreise.addTile(ctx) } } else null
+    Segment(0, 1, onClick = add) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.fill_add)); Sub(tr(if (add != null) S.tile_add else S.tile_how)) }; if (add != null) Ic(R.ic_add) } } }
 
 /** Auswahl und Reihenfolge der Shortcuts am App-Symbol */
 @Composable private fun Shortcuts(core: Core) { val high = MaterialTheme.colorScheme.onSurfaceVariant; val on = Shortcut.chosen(core.data); val off = Shortcut.all(core.data).filter { a -> on.none { it.key == a.key } }
@@ -171,14 +178,49 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 }
 fun shortcutIcon(k: Shortcut.Kind) = when (k) { Shortcut.Kind.FILL -> R.ic_add; Shortcut.Kind.FAVS -> R.ic_star_fill; Shortcut.Kind.HERE -> R.ic_my_location; Shortcut.Kind.BOOK -> R.ic_directions_car; Shortcut.Kind.CHEAP -> R.ic_arrow_downward; Shortcut.Kind.SEARCH -> R.ic_search; Shortcut.Kind.PLACE -> R.ic_location_on; Shortcut.Kind.STATION -> R.ic_local_gas_station }
 
-@Composable private fun DataPage(core: Core, say: (String) -> Unit) { val ctx = LocalContext.current; val scope = rememberCoroutineScope(); var pending by rememberSaveable { mutableStateOf<String?>(null) }; OnOpened { pending = null }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { u -> if (u != null) scope.launch { say(try { val t = core.backup(); withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(u, "wt")!!.use { it.write(t.toByteArray()) } }; tr(S.backup_saved) } catch (e: Exception) { tr(S.backup_failed, e.message ?: tr(S.err_unknown)) }) } }
+@Composable private fun DataPage(core: Core, say: (String) -> Unit) { val ctx = LocalContext.current; val cs = MaterialTheme.colorScheme; var pending by rememberSaveable { mutableStateOf<String?>(null) }; var ask by rememberSaveable { mutableStateOf(false) }; var choose by rememberSaveable { mutableStateOf(false) }; OnOpened { pending = null; ask = false; choose = false }
+    val auto = core.backups; val set = core.data.settings; val photos = core.data.photos
+    fun save(u: android.net.Uri?, all: Boolean) { if (u != null) core.scope.launch { say(try { auto.export(u, all); tr(S.backup_saved) } catch (e: CancellationException) { throw e } catch (e: Exception) { tr(S.backup_failed, e.message ?: tr(S.err_unknown)) }) } }
+    val plain = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { save(it, false) }; val zip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { save(it, true) }
     val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) pending = u.toString() }
-    Section(tr(S.backup))
-    Segment(0, 2, onClick = { save.launch("Spritpreise-${tr(S.backup)}-${LocalDate.now()}.json") }) { Text(tr(S.backup_save)); Sub(tr(S.backup_text)) }
-    Segment(1, 2, onClick = { load.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text(tr(S.backup_load)) }
+    // Läuft unabhängig von dieser Seite zu Ende
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) core.scope.launch { if (auto.choose(u) && auto.last > 0) say(tr(S.backup_saved)) } }
+    fun pickFolder() = try { folder.launch(null) } catch (_: android.content.ActivityNotFoundException) { say(tr(S.auto_no_picker)) }
+    val file = "Spritpreise-${tr(S.backup)}-${LocalDate.now()}"
+    Section(tr(S.auto_backup)); val n = if (set.backup && auto.folder != null) 5 else if (auto.folder != null) 2 else 1
+    val trouble = if (auto.homeless) tr(S.auto_homeless) else auto.error?.let { tr(S.auto_failed, it.ifEmpty { tr(S.err_unknown) }) }
+    if (trouble != null) Surface(Modifier.fillMaxWidth().padding(bottom = 6.dp), segment(0, 1), cs.errorContainer) { Column(Modifier.padding(16.dp, 12.dp)) { Text(trouble); TextButton({ pickFolder() }, colors = ButtonDefaults.textButtonColors(contentColor = cs.onErrorContainer), shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(0.dp)) { Text(tr(S.auto_pick)) } } }
+    Toggle(0, n, tr(S.auto_do), if (!set.backup) tr(S.auto_text) else if (auto.busy) tr(S.auto_busy) else if (auto.last > 0) tr(S.auto_last, "${date(local(auto.last).toLocalDate())}, ${local(auto.last).toLocalTime().let { clock(it.hour * 60 + it.minute) }}") else tr(S.auto_never), set.backup) { on -> if (on && auto.folder == null) pickFolder() else { core.settings { it.copy(backup = on) }; if (on) core.scope.launch { auto.run() } } }
+    if (n == 5) { Segment(1, n, onClick = { pickFolder() }) { Text(tr(S.auto_folder)); Sub(auto.folder.orEmpty()) }
+        Segment(2, n) { Text(tr(S.auto_every)); Sub(tr(if (set.backupEvery == Every.CHANGE) S.auto_every_change else S.auto_every_text), Modifier.padding(bottom = 8.dp)); BoxWithConstraints { val each = if (maxWidth < 330.dp * LocalDensity.current.fontScale) 2 else 4; Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Every.entries.chunked(each).forEach { row -> Choice(row, set.backupEvery, { it.label }, Modifier.fillMaxWidth(), tr(S.auto_every)) { e -> core.settings { it.copy(backupEvery = e) } } } } } }
+        Segment(3, n) { var t by rememberSaveable(set.backupKeep) { mutableStateOf(set.backupKeep.toString()) }; val bad = t.toIntOrNull() !in Keep.COUNT; val focus = LocalFocusManager.current
+            // Erst nach dem Bestätigen: Beim Tippen von 30 stünde sonst kurz eine 3 da, und eine Sicherung löschte bis auf drei Stände alles
+            fun apply() { if (!bad) { core.broken(false); core.settings { it.copy(backupKeep = t.toInt()) }; focus.clearFocus() } }
+            Text(tr(S.auto_keep)); Sub(tr(S.auto_keep_text), Modifier.padding(bottom = 8.dp)); OutlinedTextField(t, { x -> t = x.filter(Char::isDigit).take(3) }, Modifier.fillMaxWidth(), label = { Text(tr(S.auto_count)) }, isError = bad, supportingText = if (bad) { { Text(tr(S.auto_count_bad, Keep.COUNT.last)) } } else null, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { apply() })
+            if (!bad && (t.toInt() != set.backupKeep || core.broken)) Button({ apply() }, Modifier.padding(top = 4.dp)) { Text(tr(S.apply)) }
+            if (set.backupEvery == Every.CHANGE && set.backupKeep < MANY) AssistChip({ core.broken(false); core.settings { it.copy(backupKeep = MANY) } }, { Text(tr(S.auto_many, MANY), Modifier.padding(vertical = 6.dp)) }, Modifier.padding(top = 4.dp)) } }
+    if (n > 1) Segment(n - 1, n) { if (n == 5) TextButton({ core.scope.launch { if (Keep.empty(core.data)) say(tr(S.auto_nothing)) else if (auto.run(true)) say(tr(S.auto_done)) } }, enabled = !auto.busy, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(0.dp)) { Text(tr(S.auto_now)) }; TextButton({ choose = true }, enabled = !auto.busy, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(0.dp)) { Text(tr(S.auto_restore)) } }
+    Section(tr(S.backup_manual))
+    Segment(0, 2, onClick = { if (auto.exporting) {} else if (photos.isEmpty()) plain.launch("$file.json") else ask = true }) { Text(tr(S.backup_save)); Sub(tr(if (auto.exporting) S.auto_busy else S.backup_save_text)) }
+    Segment(1, 2, onClick = { load.launch(arrayOf("application/json", "application/zip", "text/plain", "application/octet-stream")) }) { Text(tr(S.backup_load)); Sub(tr(S.backup_load_text)) }
+    Section(tr(S.inside)); val parts = listOf(S.inside_all to S.backup_text, S.inside_auto to S.inside_auto_text, S.inside_manual to S.inside_manual_text, S.inside_csv to S.inside_csv_text, S.inside_never to S.inside_never_text)
+    parts.forEachIndexed { i, (a, b) -> Segment(i, parts.size, Modifier.semantics(mergeDescendants = true) {}) { Text(tr(a), style = MaterialTheme.typography.titleSmall); Sub(tr(b)) } }
     Section(tr(S.about))
     Segment(0, 1) { Text("Spritpreise " + remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }, style = MaterialTheme.typography.titleMedium); Sub(tr(S.about_text), Modifier.padding(vertical = 8.dp))
-        listOf(S.about_repo to "https://github.com/Ped1er/Spritpreise", S.about_prices to "https://creativecommons.tankerkoenig.de", S.about_map to "https://openfreemap.org", S.about_data to "https://www.openstreetmap.org/copyright").forEach { (t, u) -> TextButton({ open(ctx, u) }, contentPadding = PaddingValues(0.dp)) { Text(tr(t)) } } }
-    pending?.let { t -> Confirm(tr(S.backup_q), tr(S.backup_q_text), tr(S.replace), { pending = null }) { scope.launch { say(try { core.restore(withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(android.net.Uri.parse(t))!!.use { it.text() } } ?: throw ApiException(tr(S.err_backup))); tr(S.backup_loaded) } catch (e: ApiException) { e.message!! } catch (e: CancellationException) { throw e } catch (e: Exception) { tr(S.file_failed, e.message ?: tr(S.err_unknown)) }) } } }
+        listOf(S.about_repo to "https://github.com/Ped1er/Spritpreise", S.about_prices to "https://creativecommons.tankerkoenig.de", S.about_map to "https://openfreemap.org", S.about_data to "https://www.openstreetmap.org/copyright").forEach { (t, u) -> TextButton({ open(ctx, u) }, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(0.dp)) { Text(tr(t)) } } }
+    fun restore(f: suspend () -> Unit) { core.scope.launch { say(try { f(); core.data.photos.count { !core.photos.has(it) }.let { if (it == 0) tr(S.backup_loaded) else tr(S.backup_loaded_part, it) } } catch (e: ApiException) { e.message!! } catch (e: CancellationException) { throw e } catch (e: Exception) { tr(S.file_failed, e.message ?: tr(S.err_unknown)) }) } }
+    pending?.let { t -> Confirm(tr(S.backup_q), tr(S.backup_q_text), tr(S.replace), { pending = null }) { restore { auto.import(android.net.Uri.parse(t)) } } }
+    if (ask) { val size = remember(photos) { core.photos.size(photos) }; AlertDialog({ ask = false }, { TextButton({ ask = false; zip.launch("$file.zip") }) { Text(tr(S.photos_with)) } }, dismissButton = { TextButton({ ask = false; plain.launch("$file.json") }) { Text(tr(S.photos_without)) } }, title = { Text(tr(S.photos_q)) }, text = { Text(tr(S.photos_text, photos.size, num((size / 1e6).coerceAtLeast(.1)))) }) }
+    if (choose) States(auto, { choose = false }) { s -> restore { auto.restore(s) } }
+}
+/** So viele Stände empfiehlt die App beim Sichern nach jeder Änderung */
+private const val MANY = 30
+
+/** Stände im Ordner, neueste zuerst; nach dem Antippen wird nachgefragt */
+@Composable private fun States(auto: Backups, onClose: () -> Unit, pick: (Backups.State) -> Unit) { var on by remember { mutableStateOf<Backups.State?>(null) }; var err by remember { mutableStateOf<String?>(null) }
+    val l by produceState<List<Backups.State>?>(null) { value = try { auto.states() } catch (e: CancellationException) { throw e } catch (e: Exception) { err = if (e is java.io.IOException && !e.message.isNullOrEmpty()) e.message else tr(S.auto_gone); emptyList() } }
+    fun at(s: Backups.State) = local(s.at).let { "${date(it.toLocalDate())}, ${clock(it.hour * 60 + it.minute)}" }
+    on?.let { s -> Confirm(tr(S.backup_q), "${at(s)}\n\n${tr(S.backup_q_text)} ${tr(S.auto_restore_safe)}", tr(S.replace), { on = null }) { onClose(); pick(s) }; return }
+    AlertDialog(onClose, {}, dismissButton = { TextButton(onClose) { Text(tr(S.cancel)) } }, title = { Text(tr(S.auto_restore)) }, text = { val all = l; if (all == null) LoadingIndicator() else if (all.isEmpty()) Text(err ?: tr(S.auto_empty)) else androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        items(all.size) { i -> Segment(i, all.size, onClick = { on = all[i] }, color = MaterialTheme.colorScheme.surfaceContainerHighest) { Text(at(all[i])); if (!all[i].own) Sub(tr(S.auto_other)) } } } })
 }

@@ -21,7 +21,7 @@ class DeviceTest {
     /** Eine Tankstelle wird nur bei genauem Standort automatisch erkannt. Mit künstlichen Positionen, ohne Netz */
     @Test fun standort() = runBlocking(Dispatchers.Main) {
         suspend fun shell(c: String) = withContext(Dispatchers.IO) { auto.executeShellCommand(c).let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { s -> s.readBytes() } } }
-        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION; auto.grantRuntimePermission(ctx.packageName, android.Manifest.permission.ACCESS_COARSE_LOCATION); auto.grantRuntimePermission(ctx.packageName, fine)
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION; listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, fine).forEach { shell("pm grant ${ctx.packageName} $it") } // grantRuntimePermission gibt es erst ab Android 9
         shell("appops set ${ctx.packageName} android:mock_location allow"); shell("settings put secure location_mode 3")
         val core = ctx.core; core.update { AppData() }; core.changeKey(DEMO_KEY); core.settings { it.copy(auto = false) }
         shell("am start -W -n ${ctx.packageName}/de.local.spritpreise.MainActivity") // nur sichtbar bekommt die App einen Standort
@@ -143,4 +143,78 @@ class DeviceTest {
         core.setWidget(7, null, Fuel.DIESEL); assertEquals(Fuel.DIESEL, Core(ctx).widgetFuels[7]); core.setWidget(7, null, null); assertNull(Core(ctx).widgetFuels[7])
         core.update { AppData() }; core.changeKey("")
     }
+
+    /** Belegfotos und Sicherungen von Hand, ohne Ordnerauswahl */
+    @Test fun belege() = runBlocking(Dispatchers.Main) { val core = ctx.core; core.update { AppData() }; core.changeKey("00000000-1111-2222-3333-444444444444"); val dir = java.io.File(ctx.cacheDir, "test").apply { deleteRecursively(); mkdirs() }
+        try { // Großes Hochformat mit Drehung und Standort in den Kameraangaben
+            val raw = java.io.File(dir, "a.jpg"); android.graphics.Bitmap.createBitmap(3000, 1000, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.RED); android.graphics.Canvas(this).drawRect(0f, 0f, 1500f, 1000f, android.graphics.Paint().apply { color = android.graphics.Color.BLUE }) }.let { b -> raw.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) } }
+            android.media.ExifInterface(raw.path).apply { setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "6"); setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE, "52/1,30/1,0/1"); setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE_REF, "N"); setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE, "13/1,24/1,0/1"); setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE_REF, "E"); saveAttributes() }
+            assertTrue(android.media.ExifInterface(raw.path).getLatLong(FloatArray(2)))
+            val photo = core.photos.add(android.net.Uri.fromFile(raw)); val b = core.photos.load(photo, 4000)!!; assertEquals(2000, b.height); assertTrue(b.width in 665..668)
+            fun red(c: Int) = android.graphics.Color.red(c) > 200 && android.graphics.Color.blue(c) < 60
+            assertTrue(!red(b.getPixel(300, 100)) && red(b.getPixel(300, 1900))) // links wird oben
+            assertFalse(android.media.ExifInterface(core.photos.file(photo).path).getLatLong(FloatArray(2)))
+            // PDF: erste Seite auf weißem Grund
+            val pdf = java.io.File(dir, "b.pdf"); android.graphics.pdf.PdfDocument().apply { val p = startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(200, 600, 1).create()); p.canvas.drawRect(0f, 0f, 200f, 100f, android.graphics.Paint()); finishPage(p); pdf.outputStream().use { writeTo(it) }; close() }
+            val page = core.photos.add(android.net.Uri.fromFile(pdf)); core.photos.load(page, 4000)!!.let { assertEquals(2000, it.height); assertEquals(android.graphics.Color.WHITE, it.getPixel(300, 1500)); assertTrue(android.graphics.Color.red(it.getPixel(300, 100)) < 30) }
+            java.io.File(dir, "c.txt").let { it.writeText("kein Bild"); assertTrue(try { core.photos.add(android.net.Uri.fromFile(it)); false } catch (_: Exception) { true }) }
+
+            core.useVehicles(true); val car = core.data.car!!.id; core.changeVehicle(car) { it.copy(fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0, 4500, note = "Öl", photo = photo), Fill(3, 2000, 25.0, 4500, photo = page))) }; val want = core.data.car!!.fills
+            // Von Hand: ohne Fotos bleibt der Verweis, mit Fotos kommen sie zurück
+            val json = java.io.File(dir, "s.json"); val zip = java.io.File(dir, "s.zip"); core.backups.export(android.net.Uri.fromFile(json), false); core.backups.export(android.net.Uri.fromFile(zip), true); assertEquals(setOf("sicherung.json", "belege/$photo", "belege/$page"), java.util.zip.ZipFile(zip).use { z -> z.entries().asSequence().map { it.name }.toSet() }); listOf(json.readText(), String(zip.readBytes(), Charsets.ISO_8859_1)).forEach { assertFalse("444444444444" in it) }
+            val bytes = core.photos.file(photo).readBytes(); core.photos.file(photo).delete(); core.photos.file(page).delete(); core.update { AppData() }
+            core.backups.import(android.net.Uri.fromFile(json)); assertEquals(want, core.data.car!!.fills); assertFalse(core.photos.has(photo))
+            core.update { AppData() }; core.backups.import(android.net.Uri.fromFile(zip)); assertEquals(want, core.data.car!!.fills); assertArrayEquals(bytes, core.photos.file(photo).readBytes()); assertTrue(core.photos.has(page)); assertFalse(java.io.File(ctx.cacheDir, "einlesen").exists())
+            // Fremde Pfade im Archiv und in den Daten
+            val evil = java.io.File(dir, "x.zip"); java.util.zip.ZipOutputStream(evil.outputStream()).use { z -> z.putNextEntry(java.util.zip.ZipEntry("belege/../../boese.jpg")); z.write(1); z.closeEntry(); z.putNextEntry(java.util.zip.ZipEntry("sicherung.json")); z.write(json.readBytes()); z.closeEntry() }
+            try { core.backups.import(android.net.Uri.fromFile(evil)) } catch (_: java.util.zip.ZipException) { } // ab Android 14 lehnt schon das System ab
+            assertEquals(want, core.data.car!!.fills); assertFalse(java.io.File(ctx.cacheDir, "boese.jpg").exists() || java.io.File(ctx.filesDir, "boese.jpg").exists())
+            suspend fun bad(f: java.io.File) = try { core.backups.import(android.net.Uri.fromFile(f)); false } catch (_: ApiException) { true }
+            json.writeText(json.readText().replace(photo, "../daten/app.json")); assertTrue(bad(json)); java.util.zip.ZipOutputStream(evil.outputStream()).use { z -> z.putNextEntry(java.util.zip.ZipEntry("leer")); z.closeEntry() }; assertTrue(bad(evil)); assertEquals(want, core.data.car!!.fills)
+            // Aufräumen: nur Ungenutztes, und erst nach einem Tag
+            val loose = core.photos.add(android.net.Uri.fromFile(raw)); core.photos.tidy(core.data.photos); assertTrue(core.photos.has(loose)); listOf(loose, photo).forEach { core.photos.file(it).setLastModified(System.currentTimeMillis() - 2 * DAY) }; core.photos.tidy(core.data.photos); assertTrue(core.photos.has(photo)); assertFalse(core.photos.has(loose))
+        } finally { dir.deleteRecursively(); core.update { AppData() }; core.photos.tidy(emptySet()); core.changeKey("") } }
+
+    /** Automatische Sicherung in einen Ordner: zusammenfassen, ausdünnen, Fotos, Fehler, wiederherstellen */
+    @Test fun sicherung() = runBlocking(Dispatchers.Main) { val core = ctx.core; val auto = core.backups; val box = TestFolder.box(ctx).apply { deleteRecursively(); mkdirs() }; val belege = java.io.File(box, "Spritpreise-Belege"); fun files() = box.listFiles()!!.filter { it.isFile }.map { it.name }.sorted()
+        core.update { AppData() }; core.changeKey("00000000-1111-2222-3333-444444444444"); core.useVehicles(true); val car = core.data.car!!.id; TestFolder.trouble = false
+        val raw = java.io.File(ctx.cacheDir, "t.jpg"); android.graphics.Bitmap.createBitmap(50, 80, android.graphics.Bitmap.Config.ARGB_8888).let { b -> raw.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) } }; val photo = core.photos.add(android.net.Uri.fromFile(raw))
+        fun work() = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork("sicherung").get().filter { !it.state.isFinished }
+        try { val uri = TestFolder.uri(ctx); core.changeVehicle(car) { it.copy(fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0, 4500, photo = photo))) }
+            assertTrue("${auto.error}", auto.use(uri)); assertTrue(core.data.settings.backup); assertEquals(1, files().size); assertTrue(java.io.File(belege, photo).readBytes().contentEquals(core.photos.file(photo).readBytes())); val first = java.io.File(box, files()[0]).readText(); assertFalse("444444444444" in first)
+            // Ohne Änderung, bei neuen Preisen oder anderer Auswahl geschieht nichts
+            auto.run(true); core.update { it.copy(vehicle = car) }; auto.run(); assertEquals(1, files().size)
+            // Viele schnelle Änderungen ergeben einen einzigen Auftrag und eine einzige Sicherung
+            core.settings { it.copy(backupEvery = Every.CHANGE, backupKeep = 3) }; repeat(10) { n -> core.changeVehicle(car) { it.copy(name = "Auto $n") } }; delay(500); withContext(Dispatchers.IO) { work() }.let { l -> assertEquals(1, l.size); assertTrue("${l[0].initialDelayMillis}", l[0].initialDelayMillis in 4 * 60_000L..5 * 60_000L) }
+            core.foreground(true); core.foreground(false); delay(500); withContext(Dispatchers.IO) { work() }.let { l -> assertEquals(1, l.size); assertTrue(l[0].initialDelayMillis <= 60_000) }
+            assertTrue(auto.run()); assertEquals(2, files().size)
+            // Ausdünnen: Der älteste bleibt, fremde Dateien und Stände anderer Installationen auch
+            val other = Keep.name(System.currentTimeMillis() - 900 * DAY, "ffffffff"); java.io.File(box, other).writeText(first); java.io.File(box, "Urlaub.json").writeText("{}"); java.io.File(box, "Spritpreise-Sicherung-2026-01-01.json").writeText(first)
+            val oldest = files().first { Keep.parse(it) != null && it != other }; repeat(5) { n -> core.changeVehicle(car) { it.copy(name = "Neu $n") }; delay(1100); assertTrue(auto.run()) }
+            val mine = files().filter { Keep.parse(it) != null && it != other }; assertEquals(3, mine.size); assertTrue(oldest in mine); assertTrue(files().containsAll(listOf(other, "Urlaub.json", "Spritpreise-Sicherung-2026-01-01.json"))); assertTrue(files().none { it.endsWith(".teil") })
+            // Ein Foto bleibt, solange irgendein Stand es braucht, und auch wenn ein Stand unlesbar ist
+            core.changeVehicle(car) { v -> v.copy(fills = v.fills.map { it.copy(photo = null) }) }; core.settings { it.copy(backupKeep = 1) }; java.io.File(belege, photo).setLastModified(System.currentTimeMillis() - 2 * DAY); assertTrue(auto.run()); assertTrue(java.io.File(belege, photo).exists()); assertEquals(1, files().count { Keep.parse(it) != null && it != other })
+            java.io.File(box, other).writeText("kaputt"); java.io.File(box, "Spritpreise-Sicherung-2026-01-01.json").delete(); core.changeVehicle(car) { it.copy(name = "A") }; delay(1100); assertTrue(auto.run()); assertTrue(java.io.File(belege, photo).exists())
+            // Wiederherstellen holt fehlende Fotos zurück, sichert vorher den jetzigen Stand und behält die Einstellungen zur Sicherung
+            core.settings { it.copy(backupKeep = 5) }; java.io.File(box, other).writeText(first); core.changeVehicle(car) { it.copy(name = "Vorher") }; core.photos.file(photo).delete(); delay(1100); auto.restore(auto.states().first { !it.own }); assertEquals(photo, core.data.car!!.fills[1].photo); assertTrue(core.photos.has(photo)); assertEquals(5, core.data.settings.backupKeep); assertEquals(Every.CHANGE, core.data.settings.backupEvery)
+            assertTrue(files().any { Keep.parse(it) != null && "\"Vorher\"" in java.io.File(box, it).readText() })
+            // Der gewählte Stand überlebt das Sichern davor, auch wenn eigentlich nur einer behalten wird
+            core.settings { it.copy(backupKeep = 1) }; core.changeVehicle(car) { it.copy(name = "Alt") }; delay(1100); assertTrue(auto.run()); val old = auto.states().filter { it.own }.maxBy { it.at }; core.changeVehicle(car) { it.copy(name = "Neuer") }; delay(1100); auto.restore(old); assertEquals("Alt", core.data.car!!.name); assertTrue(files().any { "\"Neuer\"" in java.io.File(box, it).readText() })
+            // Ein nach einem Abbruch halb geschriebener Stand wird nicht angeboten und beim nächsten Mal entfernt
+            val half = System.currentTimeMillis() / 1000 * 1000 - 5000; val torn = Keep.name(half, Keep.parse(files().first { Keep.parse(it) != null && it != other })!!.second); java.io.File(box, torn).writeText("{"); ctx.getSharedPreferences("sicherung", 0).edit().putLong("offen", half).commit()
+            assertTrue(auto.states().none { it.own && it.at == half }); core.changeVehicle(car) { it.copy(name = "Danach") }; delay(1100); assertTrue(auto.run()); assertFalse(torn in files())
+            // Im Ordner fehlende Fotos ergänzt „Jetzt sichern“ auch ohne Änderung
+            java.io.File(belege, photo).delete(); assertTrue(auto.run(true)); assertTrue(java.io.File(belege, photo).exists())
+            // Nach unlesbaren Daten gelten nur Vorgaben: nichts ausdünnen, und beim Einlesen zählt die Anzahl aus dem Stand
+            core.settings { it.copy(backupKeep = 77) }; delay(1100); assertTrue(auto.run()); val many = auto.states().filter { it.own }.maxBy { it.at }; core.broken(true); core.settings { it.copy(backupKeep = 1) }; val had = files().size
+            repeat(2) { n -> core.changeVehicle(car) { it.copy(name = "Defekt $n") }; delay(1100); assertTrue(auto.run()) }; assertEquals(had + 2, files().size); auto.restore(many); assertEquals(77, core.data.settings.backupKeep); assertTrue(core.data.settings.backup); assertFalse(core.broken)
+            // Lädt der Anbieter noch, wird gewartet, statt den Fotoordner für leer zu halten
+            core.photos.file(photo).delete(); TestFolder.slow = 2; auto.restore(auto.states().first { !it.own }); assertTrue(core.photos.has(photo)); assertEquals(1, box.listFiles()!!.count { it.isDirectory })
+            // Niemand braucht das Foto mehr: weg
+            core.changeVehicle(car) { v -> v.copy(fills = v.fills.map { it.copy(photo = null) }) }; core.settings { it.copy(backupKeep = 1) }; java.io.File(box, other).delete(); java.io.File(belege, photo).setLastModified(System.currentTimeMillis() - 2 * DAY); delay(1100); assertTrue(auto.run()); assertFalse(java.io.File(belege, photo).exists())
+            // Fehler beim Schreiben: Meldung, vorhandene Stände bleiben, danach geht es weiter
+            val good = files(); TestFolder.trouble = true; core.changeVehicle(car) { it.copy(name = "B") }; delay(1100); assertFalse(auto.run()); assertNotNull(auto.error); assertEquals(good, files()); TestFolder.trouble = false; assertTrue(auto.run()); assertNull(auto.error)
+            // Leere Daten überschreiben nichts, Ausschalten beendet den Auftrag
+            val now = files(); core.update { d -> AppData(settings = d.settings) }; assertTrue(auto.run()); assertEquals(now, files()); core.settings { it.copy(backup = false) }; delay(500); assertEquals(0, withContext(Dispatchers.IO) { work() }.size)
+        } finally { TestFolder.trouble = false; TestFolder.slow = 0; core.broken(false); core.update { AppData() }; raw.delete(); box.deleteRecursively(); core.changeKey("") } }
 }

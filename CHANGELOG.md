@@ -1,5 +1,31 @@
 # Änderungen
 
+## 1.10 (30.12.2026)
+
+**Statistik**
+
+- Eigene Seite im Tankbuch mit Verlauf von Kosten, bezahltem Literpreis, Verbrauch, Kilometern und Litern, für ein Fahrzeug oder alle
+- 3, 6 oder 12 Monate, dieses Jahr, gesamt oder frei von–bis
+- Diagramme antippen zeigt den genauen Wert und die Tankfüllungen dahinter
+- Vergleich mit dem Zeitraum davor und dem Vorjahr, aber nur, wenn die Einträge dafür vollständig genug sind
+- Auswertung je Tankstelle, ganz unten ein paar Rekorde
+
+**Automatische Sicherung**
+
+- In einen Ordner deiner Wahl: bei jeder Änderung, täglich, wöchentlich oder monatlich, mit frei wählbarer Anzahl
+- Schnell aufeinander folgende Änderungen ergeben eine einzige Sicherung. Beim Aufräumen bleiben auch ältere Stände erhalten.
+- Einlesen direkt aus dem Ordner, der jetzige Stand wird vorher gesichert
+
+**Notiz und Kassenbon**
+
+- Je Tankfüllung eine Notiz und ein Foto aus Kamera, Galerie oder Dateien, beides freiwillig. Die App liest daraus nichts aus und entfernt Standortdaten.
+- Sicherung von Hand wahlweise mit Fotos, die CSV-Datei enthält die Notizen
+
+**Außerdem**
+
+- Kachel „Tankfüllung eintragen“ für die Schnelleinstellungen
+- Übersicht in „Daten und Info“, was in welcher Sicherung steckt
+
 ## 1.9 (30.12.2026)
 
 **Shortcuts am App-Symbol**

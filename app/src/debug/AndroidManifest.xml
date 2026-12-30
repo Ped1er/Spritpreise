@@ -1,0 +1,6 @@
+<!-- Nur in der Debug-Fassung: Ordner für den Gerätetest der Sicherung -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider android:name=".TestFolder" android:authorities="${applicationId}.testordner" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS" />
+    </application>
+</manifest>

@@ -79,17 +79,21 @@ data class Settings(
     val shortcuts: List<String> = Shortcut.DEFAULT,
     /** Ruhezeit für Alarme, Minuten ab Mitternacht */
     val quiet: Boolean = false, val quietFrom: Int = 22 * 60, val quietTo: Int = 7 * 60,
+    /** Automatische Sicherung; der Ordner selbst gehört zum Gerät und steht nicht hier. [backupKeep]: Anzahl der behaltenen Stände */
+    val backup: Boolean = false, val backupEvery: Every = Every.WEEK, val backupKeep: Int = 8,
 ) {
     fun quietAt(minute: Int) = quiet && if (quietFrom <= quietTo) minute in quietFrom until quietTo else minute >= quietFrom || minute < quietTo
 }
 
 private val PLAUSIBLE = 1.0..60.0
 const val MAX_FILL = 500.0
+const val MAX_NOTE = 300
 /** Eintrag im Tankbuch mit Gesamtkilometerstand; der Kilometerstand ist je Fahrzeug eindeutig und ordnet die Einträge */
 @Serializable data class Fill(val at: Long, val km: Int, /** beim ersten Eintrag auch 0 */ val liters: Double, /** bezahlter Betrag in Cent */ val cost: Int? = null,
     /** Davor fehlt eine Tankfüllung: Die Strecke bis hierher zählt nicht für den Verbrauch */ val gap: Boolean = false,
     /** ID und Name der Tankstelle; ohne ID selbst eingetragen */ val station: String? = null, val name: String? = null,
-    /** Der Nutzer hat bestätigt, dass davor keine Tankfüllung fehlt */ val sure: Boolean = false) {
+    /** Der Nutzer hat bestätigt, dass davor keine Tankfüllung fehlt */ val sure: Boolean = false,
+    /** freiwillig: eigene Notiz und Name des Belegfotos */ val note: String? = null, val photo: String? = null) {
     val day: LocalDate get() = Instant.ofEpochMilli(at).atZone(BERLIN).toLocalDate()
     /** Euro je Liter */
     val price get() = cost?.takeIf { liters > 0 }?.let { it / 100.0 / liters }
@@ -113,7 +117,8 @@ data class Vehicle(
     val consumption: Double = 7.0,
     val auto: Boolean = false, val fills: List<Fill> = emptyList(),
 ) {
-    private val all get() = fills.zipWithNext { a, b -> Leg(a, b) }
+    /** Strecken zwischen den Einträgen, auch die mit Fehlendem davor */
+    val legs by lazy { fills.zipWithNext { a, b -> Leg(a, b) } }
     /** Auswertung mit automatisch erkannten Teiltankungen */
     val book by lazy { Book(fills, consumption, liters) }
     /** die jüngsten Abschnitte mit zusammen wenigstens zehn Tankfüllungen */
@@ -125,11 +130,11 @@ data class Vehicle(
     /** Verbrauch bis zur letzten Tankfüllung, null = unbekannt, z. B. nach einer Teiltankung oder weil davor eine fehlt */
     val latest get() = fills.lastOrNull()?.let { book.section(it) }?.per100
     val per100 get() = if (auto) measured ?: consumption else consumption
-    val total get() = Sums(fills, all, book.sections)
+    val total get() = Sums(fills, legs, book.sections)
     /** übliche Strecke zwischen zwei Tankfüllungen, nur zur Orientierung beim Eintragen */
-    val usualKm get() = all.filter { !it.end.gap }.takeLast(9).map { it.km }.sorted().let { if (it.size < 2) null else it[it.size / 2] }
+    val usualKm get() = legs.filter { !it.end.gap }.takeLast(9).map { it.km }.sorted().let { if (it.size < 2) null else it[it.size / 2] }
     /** neueste zuerst */
-    fun months(): List<Pair<YearMonth, Sums>> { val l = all.groupBy { YearMonth.from(it.end.day) }; val s = book.sections.groupBy { YearMonth.from(it.end.day) }; return fills.groupBy { YearMonth.from(it.day) }.map { (m, f) -> m to Sums(f, l[m].orEmpty(), s[m].orEmpty()) }.sortedByDescending { it.first } }
+    fun months(): List<Pair<YearMonth, Sums>> { val l = legs.groupBy { YearMonth.from(it.end.day) }; val s = book.sections.groupBy { YearMonth.from(it.end.day) }; return fills.groupBy { YearMonth.from(it.day) }.map { (m, f) -> m to Sums(f, l[m].orEmpty(), s[m].orEmpty()) }.sortedByDescending { it.first } }
     /** [old]: bisheriger Eintrag, den [f] ersetzt */
     fun put(f: Fill, old: Fill?) = copy(fills = (fills.filter { it != old && it.km != f.km } + f).sortedBy { it.km })
     /** Eintrag speichern und die Angaben beim folgenden anpassen: Ein nachgetragener ist vermutlich der bisher vergessene */
@@ -190,6 +195,8 @@ data class AppData(
     fun origin(p: Place?, located: Boolean): Origin? { val o = settings.origin; if (o != null && !o.gps) return o
         return p?.takeIf { it.gps }?.here() ?: if (located) o ?: places.firstOrNull { it.gps }?.here() else null }
     private fun Place.here() = Origin("", lat, lng, true)
+    /** Namen aller Belegfotos */
+    val photos get() = vehicles.flatMap { v -> v.fills.mapNotNull { it.photo } }.toSet()
     fun hides(id: String) = hidden.any { it.id == id }
     fun name(s: Station) = names[s.id] ?: s.title
     fun web(s: Station) = webs[s.id] ?: brandSite(s)

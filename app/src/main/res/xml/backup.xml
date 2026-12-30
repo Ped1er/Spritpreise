@@ -1,5 +1,5 @@
 <data-extraction-rules>
-  <!-- API-Key und Kartencache nie in Systemsicherungen -->
-  <cloud-backup><exclude domain="sharedpref" path="zugang.xml"/><exclude domain="file" path="mbgl-offline.db"/><exclude domain="file" path="mbgl-offline.db-journal"/><exclude domain="file" path="mbgl-offline.db-wal"/><exclude domain="file" path="mbgl-offline.db-shm"/></cloud-backup>
-  <device-transfer><exclude domain="sharedpref" path="zugang.xml"/><exclude domain="file" path="mbgl-offline.db"/><exclude domain="file" path="mbgl-offline.db-journal"/><exclude domain="file" path="mbgl-offline.db-wal"/><exclude domain="file" path="mbgl-offline.db-shm"/></device-transfer>
+  <!-- API-Key, Kartencache und der nur hier gültige Sicherungsordner nie in Systemsicherungen; Belegfotos nicht in die Cloud, dort sind nur 25 MB erlaubt -->
+  <cloud-backup><exclude domain="sharedpref" path="sicherung.xml"/><exclude domain="file" path="belege"/><exclude domain="sharedpref" path="zugang.xml"/><exclude domain="file" path="mbgl-offline.db"/><exclude domain="file" path="mbgl-offline.db-journal"/><exclude domain="file" path="mbgl-offline.db-wal"/><exclude domain="file" path="mbgl-offline.db-shm"/></cloud-backup>
+  <device-transfer><exclude domain="sharedpref" path="sicherung.xml"/><exclude domain="sharedpref" path="zugang.xml"/><exclude domain="file" path="mbgl-offline.db"/><exclude domain="file" path="mbgl-offline.db-journal"/><exclude domain="file" path="mbgl-offline.db-wal"/><exclude domain="file" path="mbgl-offline.db-shm"/></device-transfer>
 </data-extraction-rules>

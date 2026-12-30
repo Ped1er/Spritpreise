@@ -44,13 +44,20 @@ class Core(private val ctx: Context) {
         scope.launch(io) { ctx.deleteDatabase("verlauf.db") } // Preisverlauf bis Version 1.1
     }
 
+    val photos = Photos(ctx)
     /** Die letzte Änderung ließ sich nicht speichern, z. B. weil der Speicher voll ist */
     var unsaved by mutableStateOf(false); private set
     /** Die gespeicherten Daten waren unlesbar; eine Kopie bleibt liegen, bevor neue sie ersetzen */
     var damaged by mutableStateOf(false); private set
     fun seen(text: Int) { if (text == S.unsaved) unsaved = false else damaged = false }
     var data by mutableStateOf(read("app", AppData.serializer()) ?: AppData().also { val f = File(dir, "app.json"); if (f.exists()) { damaged = true; runCatching { f.copyTo(File(dir, "app.defekt.json"), true) } } }); private set
+    /** wie [damaged], gilt aber auch nach einem Neustart, bis eine Sicherung eingelesen oder die Anzahl der Stände neu bestätigt ist: Bis dahin gelten nur die Vorgaben, und danach darf kein alter Stand gelöscht werden */
+    var broken by mutableStateOf(prefs.getBoolean("defekt", false)); private set
+    fun broken(on: Boolean) { broken = on; prefs.edit().putBoolean("defekt", on).apply() }
+    init { if (damaged) broken(true) }
     init { Api.gate.strict = data.settings.strict }
+    val backups = Backups(ctx, this)
+    init { scope.launch(io) { val used = data.photos; if (!damaged && !File(dir, "app.defekt.json").exists()) photos.tidy(used) }; scope.launch { runCatching { backups.check() } } }
     var key by mutableStateOf(prefs.getString("key", "").orEmpty()); private set
     val demo get() = key == DEMO_KEY
     val official = mutableStateMapOf<String, Official>().apply { read("zeiten", serializer<Map<String, Official>>())?.let(::putAll) }
@@ -111,7 +118,7 @@ class Core(private val ctx: Context) {
 
     fun update(f: (AppData) -> AppData) {
         val old = data; val new = f(old); if (new == old) return
-        data = new; write("app", AppData.serializer(), new)
+        data = new; write("app", AppData.serializer(), new); backups.changed(old, new)
         if (new.fuel != old.fuel || new.car?.id != old.car?.id) picked = null
         publishShortcuts(ctx, new)
         if (new.settings.strict != old.settings.strict) { Api.gate.strict = new.settings.strict; forced.clear(); start() } // Wartezeiten neu berechnen
@@ -184,7 +191,7 @@ class Core(private val ctx: Context) {
     private val shownPlace get() = data.places.firstOrNull { it.id == data.selected } ?: data.places.firstOrNull()
 
     /** App im Vordergrund? Nur dann werden Orte abgefragt. Drehen zählt nicht als erneutes Öffnen. */
-    fun foreground(on: Boolean, rotating: Boolean = false) { visible = on
+    fun foreground(on: Boolean, rotating: Boolean = false) { visible = on; if (!rotating) backups.schedule(!on)
         // Nach längerer Pause beginnt die App wieder mit dem eigenen Kraftstoff
         if (on) { if (left > 0 && SystemClock.elapsedRealtime() - left > HOUR / 4) picked = null; left = 0 } else if (!rotating) left = SystemClock.elapsedRealtime()
         if (on && (data.settings.widgets != Backdrop.FULL || !de.local.spritpreise.systemColors)) scope.launch { runCatching { refreshWidget(ctx) } }; if (!on && !rotating) { checked = null; wishes.clear(); forced.clear() } }
@@ -457,14 +464,20 @@ class Core(private val ctx: Context) {
     fun current(s: Station) = !demo && s.isOpen && System.currentTimeMillis() - s.at in 0 until HOUR / 2
 
     // ---- Sicherung (bewusst ohne API-Key) ----
-    suspend fun backup(): String { val d = data; return withContext(io) { json.encodeToString(Backup.serializer(), Backup(FORMAT, d)) } }
+    fun encode(d: AppData) = json.encodeToString(AppData.serializer(), d)
+    fun encodeBackup(d: AppData) = json.encodeToString(Backup.serializer(), Backup(FORMAT, d.copy(favs = d.favs.map(::bare))))
+    /** ohne Preise, die nach dem Einlesen veraltet wären */
+    private fun bare(s: Station) = s.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0, changes = emptyMap())
+    /** Inhalt einer Sicherung, null = unbrauchbar */
+    fun decode(text: String): AppData? = runCatching { json.decodeFromString(Backup.serializer(), text) }.getOrNull()?.takeIf { it.format == FORMAT && valid(it.data) }?.data
+    suspend fun backup(): String { val d = data; return withContext(io) { encodeBackup(d) } }
     suspend fun restore(text: String) = scope.async { load(text) }.await()
     private suspend fun load(text: String) {
-        val b = withContext(Dispatchers.Default) { runCatching { json.decodeFromString(Backup.serializer(), text) }.getOrNull()?.takeIf { it.format == FORMAT && valid(it.data) } }
-            ?: throw ApiException(tr(S.err_backup))
+        val d = withContext(Dispatchers.Default) { decode(text) } ?: throw ApiException(tr(S.err_backup))
         stopLoading(); caches.keys.toList().forEach(::dropCache)
         // Preise neu abfragen statt alte (oder Demo-)Preise als aktuell zu zeigen
-        update { b.data.copy(webs = b.data.webs.filterValues { webAddress(it) == it }, favs = b.data.favs.map { it.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0, changes = emptyMap()) }) }; Refresh.schedule(ctx, this)
+        // Wer hier schon einen Ordner gewählt hat, behält seine Einstellungen zur Sicherung
+        update { now -> d.copy(settings = if (backups.folder == null) d.settings else if (broken) d.settings.copy(backup = d.settings.backup || now.settings.backup) else now.settings.let { d.settings.copy(backup = it.backup, backupEvery = it.backupEvery, backupKeep = it.backupKeep) }, webs = d.webs.filterValues { webAddress(it) == it }, favs = d.favs.map(::bare)) }; broken(false); Refresh.schedule(ctx, this)
         damaged = false; withContext(io) { }; if (unsaved) throw ApiException(tr(S.unsaved)) // Schreibvorgang abwarten
     }
     private fun valid(d: AppData): Boolean {
@@ -473,10 +486,10 @@ class Core(private val ctx: Context) {
         return d.places.map { it.id }.let { it.size == it.toSet().size } && d.favs.map { it.id }.let { it.size == it.toSet().size } &&
             d.places.all { uuid(it.id) && pos(it.lat, it.lng) && it.radius in 1..25 } && d.favs.all { uuid(it.id) && pos(it.lat, it.lng) } &&
             d.hours.values.all { w -> w.days.size == 8 && w.days.all { l -> l.all { it.from in 0..1439 && it.to in 0..1440 } } } &&
-            d.vehicles.map { it.id }.let { it.size == it.toSet().size } && d.vehicles.all { v -> uuid(v.id) && v.liters in 1..500 && v.consumption in .1..100.0 && v.fills.all { it.km in 0..9_999_999 && it.liters in 0.0..MAX_FILL && it.at in 0..4_102_444_800_000 && (it.cost ?: 0) in 0..1_000_000 } && v.fills.zipWithNext().all { (a, b) -> a.km < b.km && b.liters > 0 } } &&
+            d.vehicles.map { it.id }.let { it.size == it.toSet().size } && d.vehicles.all { v -> uuid(v.id) && v.liters in 1..500 && v.consumption in .1..100.0 && v.fills.all { it.km in 0..9_999_999 && it.liters in 0.0..MAX_FILL && it.at in 0..4_102_444_800_000 && (it.cost ?: 0) in 0..1_000_000 && (it.note?.length ?: 0) <= 10 * MAX_NOTE && (it.photo == null || Photos.valid(it.photo)) } && v.fills.zipWithNext().all { (a, b) -> a.km < b.km && b.liters > 0 } } &&
             d.hidden.map { it.id }.let { it.size == it.toSet().size } && d.hidden.all { uuid(it.id) } &&
             (d.settings.origin?.let { pos(it.lat, it.lng) } ?: true) &&
-            d.settings.let { (it.start in 0..1 || it.start == 3) && it.background in 0..24 && it.closingSoon in 0..240 && it.quietFrom in 0..1439 && it.quietTo in 0..1439 && it.liters in 1..500 && it.consumption in .1..100.0 }
+            d.settings.let { it.backupKeep in Keep.COUNT && (it.start in 0..1 || it.start == 3) && it.background in 0..24 && it.closingSoon in 0..240 && it.quietFrom in 0..1439 && it.quietTo in 0..1439 && it.liters in 1..500 && it.consumption in .1..100.0 }
     }
 
     // ---- Standort, ohne Google-Dienste ----

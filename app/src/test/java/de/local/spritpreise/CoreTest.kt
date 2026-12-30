@@ -342,4 +342,70 @@ class CoreTest {
         assertEquals("An der Arbeit", d.name(s)); assertEquals("ARAL", d.name(s.copy(id = "b")).also { assertEquals("ARAL", s.title) })
         assertEquals(emptyMap<String, String>(), d.renamed(s, " ").names); assertEquals("ARAL", d.renamed(s, "ARAL").name(s))
     }
+
+    // ---- Automatische Sicherung ----
+    private fun ms(t: String) = LocalDateTime.parse(t).atZone(BERLIN).toInstant().toEpochMilli()
+    /** Sichert zu den Zeitpunkten [at] und dünnt jedes Mal aus, wie es die App tut */
+    private fun kept(at: List<Long>, keep: Int): List<Long> { var l = emptyList<Long>(); at.forEach { t -> l = l + t; l = l - Keep.surplus(l, keep, t).toSet(); assertTrue(l.size <= keep) }; return l }
+    @Test fun sicherungAusduennen() { val start = ms("2026-01-01T08:00:00")
+        // Zehn Änderungen täglich über ein Jahr: Die alten Stände verschwinden trotzdem nicht
+        val busy = (0 until 365).flatMap { d -> (0 until 10).map { start + d * DAY + it * HOUR } }
+        for (keep in listOf(3, 4, 5, 8, 30, 100)) { val l = kept(busy, keep); val now = busy.last(); assertEquals(keep, l.size); assertEquals("ältester bei $keep", start, l.first()); assertEquals(now, l.last()) }
+        val eight = kept(busy, 8); val age = eight.map { (busy.last() - it) / DAY.toDouble() }; assertEquals(busy.takeLast(3), eight.takeLast(3)); assertTrue("$age", age.any { it in 60.0..300.0 } && age.any { it in 3.0..60.0 })
+        val thirty = kept(busy, 30).map { (busy.last() - it) / DAY.toDouble() }; listOf(1.0 to 7.0, 7.0 to 30.0, 30.0 to 100.0, 100.0 to 360.0).forEach { (a, b) -> assertTrue("$a–$b: $thirty", thirty.any { it in a..b }) }
+        // Wenige Stände, ein einziger und über Jahre: Der älteste weicht erst, wenn ein anderer ein Jahr alt ist
+        assertEquals(listOf(busy.last()), kept(busy, 1)); assertEquals(listOf(start, busy.last()), kept(busy, 2)); assertEquals(emptyList<Long>(), Keep.surplus(busy.take(8), 8, busy[8]))
+        val weeks = (0 until 520).map { start + it * 7 * DAY }; val ten = kept(weeks, 8); val old = (weeks.last() - ten.first()) / DAY; assertTrue("$old", old in 365..1500); assertTrue(ten.zipWithNext().all { (a, b) -> b - a < 400 * DAY })
+        // Anzahl verkleinert, Uhr verstellt, gleiche Zeitpunkte: kein Absturz, die Anzahl stimmt
+        assertEquals(3, (busy.take(50).let { it - Keep.surplus(it, 3, it.last()).toSet() }).size); assertEquals(20, Keep.surplus(busy.take(30), 10, start - DAY).size); assertEquals(29, Keep.surplus(busy.take(30), 0, busy[30]).size)
+    }
+    @Test fun sicherungZeitplan() { val now = ms("2026-12-30T12:00:00"); val m = 60_000L
+        assertEquals(5 * m, Keep.wait(now, now, 0, Every.CHANGE)); assertEquals(m, Keep.wait(now, now, 0, Every.CHANGE, true))
+        assertEquals(2 * m, Keep.wait(now, now - 28 * m, now - HOUR, Every.CHANGE)); assertEquals(0L, Keep.wait(now, now - HOUR, now - 2 * HOUR, Every.CHANGE)) // immer neue Änderungen schieben nicht endlos auf
+        assertEquals(DAY - HOUR, Keep.wait(now, now, now - HOUR, Every.DAY)); assertEquals(5 * m, Keep.wait(now, now, now - 8 * DAY, Every.WEEK)); assertEquals(20 * DAY, Keep.wait(now, now, now - 10 * DAY, Every.MONTH)); assertEquals(5 * m, Keep.wait(now, now, now + DAY, Every.WEEK)) // Uhr zurückgestellt
+        val n = Keep.name(now, "0a1b2c3d"); assertEquals("Spritpreise-Auto-2026-12-30_12-00-00-0a1b2c3d.json", n); assertEquals(now to "0a1b2c3d", Keep.parse(n)); assertEquals(now to "0a1b2c3d", Keep.parse(n.replace(".json", " (1).json")))
+        listOf("Spritpreise-Sicherung-2026-12-30.json", "$n.teil", "x$n", n.replace("12-30_", "13-30_"), "Urlaub.json").forEach { assertNull(it, Keep.parse(it)) }
+    }
+    @Test fun sicherungAenderung() { val s = Station("a", "A", lat = 1.0, lng = 1.0, e10 = 1700, at = 5); val p = Place("p", "Hier", 1.0, 1.0, gps = true); val d = AppData(places = listOf(p), favs = listOf(s), alarms = mapOf("a" to Alarm(Fuel.E10, 1600)), vehicles = listOf(Vehicle("v", "V")), settings = Settings(origin = Origin("", 1.0, 1.0, true)))
+        fun same(x: AppData) = Keep.content(x) == Keep.content(d)
+        assertTrue(same(d.copy(favs = listOf(s.copy(e10 = 1650, at = 9, isOpen = true)), selected = "p", vehicle = "v", places = listOf(p.copy(lat = 2.0)), alarms = mapOf("a" to Alarm(Fuel.E10, 1600, false)), settings = d.settings.copy(origin = Origin("", 2.0, 2.0, true)))))
+        assertFalse(same(d.copy(vehicles = listOf(Vehicle("v", "V", fills = listOf(fill(0, 1, 0.0))))))); assertFalse(same(d.copy(favs = emptyList()))); assertFalse(same(d.copy(alarms = mapOf("a" to Alarm(Fuel.E10, 1500))))); assertFalse(same(d.copy(places = listOf(p.copy(radius = 9))))); assertTrue(Keep.empty(AppData())); assertFalse(Keep.empty(d)) }
+
+    // ---- Statistik ----
+    private fun day(t: String) = LocalDate.parse(t); private fun at(t: String, km: Int, l: Double, cost: Int? = null, name: String? = null, id: String? = null) = Fill(ms("${t}T12:00:00"), km, l, cost, station = id, name = name)
+    @Test fun zeitraeume() { val t = day("2026-12-30"); fun of(r: Range, free: Days? = null, now: LocalDate = t) = Frame.of(r, now, day("2024-03-05"), day("2026-12-20"), free)
+        fun d(a: String, b: String) = Days(day(a), day(b))
+        assertEquals(Frame(d("2026-10-01", "2026-12-30"), d("2026-07-01", "2026-09-30"), d("2025-10-01", "2025-12-30")), of(Range.M3)); assertEquals(Frame(d("2026-01-01", "2026-12-30"), null, d("2025-01-01", "2025-12-30")), of(Range.M12)); assertEquals(of(Range.M12), of(Range.YEAR))
+        assertEquals(Frame(d("2024-03-05", "2026-12-30")), of(Range.ALL)); assertEquals(d("2026-12-30", "2026-12-30"), Frame.of(Range.ALL, t, null, null, null).span)
+        assertEquals(Frame(d("2026-02-01", "2026-02-28"), d("2026-01-01", "2026-01-31"), d("2025-02-01", "2025-02-28")), of(Range.FREE, d("2026-02-01", "2026-02-28"))); assertEquals(d("2024-02-01", "2024-02-29"), of(Range.FREE, d("2025-02-01", "2025-02-28")).lastYear)
+        assertEquals(Frame(d("2026-05-10", "2026-05-19"), d("2026-04-30", "2026-05-09"), d("2025-05-10", "2025-05-19")), of(Range.FREE, d("2026-05-10", "2026-05-19"))); assertEquals(Frame(d("2025-01-01", "2025-12-31"), null, d("2024-01-01", "2024-12-31")), of(Range.FREE, d("2025-01-01", "2025-12-31"))); assertNull(of(Range.FREE, d("2024-01-01", "2025-12-31")).lastYear); assertNull(of(Range.FREE, d("2026-01-01", "2026-12-30")).before)
+        // Abschnitte lückenlos, am Rand gekürzt und nie zu viele für ein Handy
+        listOf(d("2026-12-30", "2026-12-30"), d("2026-11-15", "2026-12-30"), of(Range.M3).span, of(Range.M12).span, d("2023-02-10", "2026-12-30"), d("2008-05-01", "2026-12-30")).forEach { s -> val b = buckets(s); assertEquals(s.from, b.first().span.from); assertEquals(s.to, b.last().span.to); assertTrue(b.zipWithNext().all { (x, y) -> x.span.to.plusDays(1) == y.span.from }); assertTrue("${b.size}", b.size in 1..20) }
+        assertEquals(12, buckets(of(Range.M12).span).size); assertEquals(Grain.WEEK, buckets(d("2026-11-15", "2026-12-30"))[0].step); assertEquals(Grain.QUARTER, buckets(d("2024-03-05", "2026-12-30"))[0].step); assertEquals(d("2024-03-05", "2024-03-31"), buckets(d("2024-03-05", "2026-12-30"))[0].span) }
+    @Test fun statistik() { val fills = listOf(at("2025-09-01", 1000, 0.0)) + (0 until 16).map { m -> at(day("2025-09-15").plusMonths(m.toLong()).toString(), 1500 + 500 * m, 30.0 + if (m >= 12) 3 else 0, 5100 + 30 * m, if (m % 2 == 0) "Aral" else null, if (m == 0) "id" else null) }; val v = Vehicle("a", "A", fills = fills); val t = day("2026-12-30")
+        val p = Frame.of(Range.M3, t, null, null, null); val s = Stats(listOf(v), p.span); assertEquals(3, s.fills.size); assertEquals(1500, s.sums.km); assertEquals(v.fills.takeLast(3).reversed(), s.fills.map { it.fill })
+        s.Against(s.part(p.before!!)).let { assertEquals(0, it.km); assertEquals(6, it.liters); assertEquals(2, it.cost); assertNotNull(it.price); assertEquals(6, it.per100) }; assertNotNull(s.Against(s.part(p.lastYear!!)).cost)
+        // Das Tankbuch begann erst mitten im früheren Zeitraum: Summen nicht vergleichen, Durchschnitte schon
+        val half = Stats(listOf(v), Days(day("2026-06-01"), t)); half.Against(half.part(Days(day("2025-06-01"), day("2025-12-30")))).let { assertNull(it.cost); assertNull(it.km); assertNotNull(it.price); assertNotNull(it.per100) }; half.Against(half.part(Days(day("2024-01-01"), day("2024-12-30")))).let { assertNull(it.price); assertNull(it.per100) }
+        // Ohne Betrag wäre der Vergleich der Kosten falsch
+        val free = v.copy(fills = fills.dropLast(1) + fills.last().copy(cost = null)); Stats(listOf(free), p.span).let { assertEquals(1, it.unpaid); assertNull(it.Against(it.part(p.before!!)).cost) }
+        // Ein später angelegtes Fahrzeug darf nicht wie gestiegene Kosten aussehen, ein unbenutztes stört nicht
+        val late = Vehicle("b", "B", fills = listOf(at("2026-10-01", 100, 0.0), at("2026-10-10", 600, 40.0, 7000), at("2026-11-10", 1100, 40.0, 7000), at("2026-12-10", 1600, 40.0, 7000)))
+        Stats(listOf(v, late), p.span).let { b -> assertFalse(b.Against(b.part(p.before!!)).any) }; Stats(listOf(v, Vehicle("c", "C")), p.span).let { b -> b.Against(b.part(p.before!!)).let { assertEquals(2, it.cost); assertNotNull(it.price) } }
+        // Fehlende Tankfüllungen machen Summen unvollständig, auch wenn die Lücke erst nach dem Zeitraum endet
+        fun gap(i: Int) = Stats(listOf(v.copy(fills = fills.mapIndexed { k, f -> if (k == i) f.copy(gap = true) else f })), p.span)
+        listOf(16, 14, 11).forEach { i -> gap(i).let { g -> g.Against(g.part(p.before!!)).let { assertNull(it.cost); assertNull(it.liters); assertNotNull(it.price) } } }; gap(5).let { g -> assertEquals(2, g.Against(g.part(p.before!!)).cost) }
+        // Lange Strecke von weit vor dem Zeitraum
+        assertNull(s.early); assertEquals(500, Stats(listOf(v.copy(fills = fills.filterIndexed { i, _ -> i !in 10..13 })), p.span).early!!.km.coerceAtMost(500))
+        val all = Stats(listOf(v), Days(day("2025-01-01"), t)); assertEquals(16, all.fills.size); assertEquals(16, all.prices(v).size); assertTrue(all.prices(v).zipWithNext().all { (a, b) -> a.day <= b.day }); assertEquals(all.sums.cost, buckets(all.span).sumOf { all.part(it.span).sums.cost }); assertEquals(all.sums.km, buckets(all.span).sumOf { all.part(it.span).sums.km }); assertEquals(v.total.per100!!, all.sums.per100!!, .0001)
+        all.stations().let { l -> assertEquals(listOf("Aral", null), l.map { it.name }); assertEquals(listOf(8, 8), l.map { it.fills.size }) } // mit und ohne ID eingetragen: dieselbe
+        all.records().let { r -> assertEquals(fills.filter { it.price != null }.minBy { it.price!! }, r.cheapest!!.fill); assertEquals(6.0, r.lowest!!.value, .0001); assertEquals(500, r.longest!!.first.km) }; assertFalse(Stats(listOf(v), Days(day("2026-12-01"), t)).records().any); assertEquals(0, Stats(emptyList(), p.span).fills.size)
+        // Alle Fahrzeuge zusammen; fehlt davor eine Füllung, ist die Strecke kein Rekord
+        val w = Vehicle("b", "B", fills = listOf(at("2026-10-01", 10, 0.0), at("2026-11-01", 9000, 40.0, 7000).copy(gap = true), at("2026-11-05", 9600, 40.0, 7000), at("2026-11-09", 10200, 40.0, 7000))); val both = Stats(listOf(v, w), p.span); assertEquals(6, both.fills.size); assertEquals(s.sums.cost + 21000, both.sums.cost); assertEquals(600, both.records().longest!!.first.km); assertEquals(2, both.uses(w).size); assertEquals(setOf("a", "b"), both.fills.map { it.car.id }.toSet()) }
+    @Test fun achse() { listOf(0.0 to 1.0, 0.0 to 87.3, 1.599 to 1.799, 5.2 to 5.2, 0.0 to 12345.0, 1.739 to 1.7391, 0.0 to 0.0).forEach { (a, b) -> val l = de.local.spritpreise.ui.ticks(a, b); assertTrue("$a–$b: $l", l.size in 2..6 && l.first() <= a + 1e-9 && l.last() >= b - 1e-9 && l.zipWithNext().all { (x, y) -> y > x }) }; fun shown(a: Double, b: Double, n: Int = 0) = de.local.spritpreise.ui.ticks(a, b).let { l -> l.map { num(it, de.local.spritpreise.ui.digits(l, n)) } }
+        assertEquals(listOf("6,00", "6,25", "6,50", "6,75"), shown(6.04, 6.71, 1)); assertEquals(listOf("0", "100", "200", "300"), shown(0.0, 205.0)); assertEquals(listOf("1,60", "1,70", "1,80", "1,90"), shown(1.61, 1.83, 2)) }
+    @Test fun notizen() { val f = listOf(fill(0, 1000, 0.0), fill(5, 1500, 30.0, 5000).copy(note = "Öl; \"5W30\"\n12.03.2026; nachgefüllt", photo = "474e5046-deaf-4f9b-9a32-9797b778f047.jpg"), fill(9, 2000, 30.0, 5000).copy(note = "=1+1")); val v = Vehicle("a", "A", fills = f)
+        val t = Csv.export(v); assertFalse("jpg" in t); assertTrue(t.lines()[0].trim().endsWith(";Notiz")); val r = Csv.read(t, v.copy(fills = emptyList()), false, LocalDate.of(2026, 12, 30))!!; assertEquals(3, r.new); assertEquals(listOf(null, "Öl; \"5W30\" 12.03.2026; nachgefüllt", "=1+1"), r.vehicle.fills.map { it.note })
+        Csv.read(t, v, false, LocalDate.of(2026, 12, 30))!!.let { assertEquals(3, it.same); assertEquals(v, it.vehicle) }; Csv.read(t.replace("nachgefüllt", "neu"), v, false, LocalDate.of(2026, 12, 30))!!.let { assertEquals(1, it.differs.size); assertEquals(v, it.vehicle) } // Notiz im Eintrag bleibt
+        assertEquals(setOf("474e5046-deaf-4f9b-9a32-9797b778f047.jpg"), AppData(vehicles = listOf(v)).photos); assertTrue(Photos.valid(f[1].photo!!)); listOf("../daten/app.json", "x.jpg", "474e5046-deaf-4f9b-9a32-9797b778f047.jpg/..", "", "474E5046-DEAF-4F9B-9A32-9797B778F047.jpg").forEach { assertFalse(it, Photos.valid(it)) } }
 }

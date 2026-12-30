@@ -13,8 +13,8 @@ android {
         applicationId = "de.local.spritpreise"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 11
+        versionName = "1.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Eine APK für alle Handys: arm64 = heutige, armeabi-v7a = ältere und sehr einfache. Mit -Pemulator nur x86_64.
         ndk { abiFilters += if (providers.gradleProperty("emulator").isPresent) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }

@@ -11,13 +11,15 @@ object Csv {
     /** [twins]: anderer Kilometerstand, aber Datum, Menge und Betrag wie ein vorhandener Eintrag */
     class Import(val vehicle: Vehicle, val new: Int, val same: Int, val differs: List<Differs>, val twins: List<Fill>, val bad: List<Bad>)
 
-    private val COLUMNS = listOf(S.csv_date, S.csv_km, S.csv_liters, S.csv_cost, S.csv_price, S.csv_station, S.csv_gap, S.csv_id)
+    private val COLUMNS = listOf(S.csv_date, S.csv_km, S.csv_liters, S.csv_cost, S.csv_price, S.csv_station, S.csv_gap, S.csv_id, S.csv_note)
     /** Spalten in beiden Sprachen, unabhängig von der eingestellten */
-    private val NAMES = listOf(listOf("datum", "date"), listOf("kilometerstand", "odometer", "km"), listOf("liter", "litres", "liters"), listOf("betrag", "amount"), listOf("preis pro liter", "price per litre"), listOf("tankstelle", "station"), listOf("davor vergessen", "missed before"), listOf("tankstellen-id", "station id"))
+    private val NAMES = listOf(listOf("datum", "date"), listOf("kilometerstand", "odometer", "km"), listOf("liter", "litres", "liters"), listOf("betrag", "amount"), listOf("preis pro liter", "price per litre"), listOf("tankstelle", "station"), listOf("davor vergessen", "missed before"), listOf("tankstellen-id", "station id"), listOf("notiz", "note"))
+    /** Umbrüche in einer Notiz würden beim Import wie neue Zeilen aussehen */
+    private val LINES = Regex("""\s*[\r\n]+\s*""")
     private val YES = setOf("ja", "yes", "x", "1", "true"); /** ausdrücklich verneint: Rückfrage schon beantwortet */ private val NO = setOf("nein", "no")
 
     fun export(v: Vehicle): String { fun n(d: Double, digits: Int) = "%.${digits}f".format(java.util.Locale.ROOT, d).replace('.', point)
-        return "\uFEFF" + (listOf(COLUMNS.map { tr(it) }) + v.fills.map { f -> listOf(f.day.toString(), f.km.toString(), n(f.liters, 2), f.cost?.let { n(it / 100.0, 2) }.orEmpty(), f.price?.let { n(it, 3) }.orEmpty(), f.name.orEmpty(), if (f.gap) tr(S.csv_yes) else if (f.sure) tr(S.csv_no) else "", f.station.orEmpty()) })
+        return "\uFEFF" + (listOf(COLUMNS.map { tr(it) }) + v.fills.map { f -> listOf(f.day.toString(), f.km.toString(), n(f.liters, 2), f.cost?.let { n(it / 100.0, 2) }.orEmpty(), f.price?.let { n(it, 3) }.orEmpty(), f.name.orEmpty(), if (f.gap) tr(S.csv_yes) else if (f.sure) tr(S.csv_no) else "", f.station.orEmpty(), f.note.orEmpty().replace(LINES, " ")) })
             .joinToString("\r\n", postfix = "\r\n") { l -> l.joinToString(";") { cell(it) } } }
     /** Beginnt ein Name wie eine Formel, würde ihn die Tabelle ausführen: Ein Hochkomma davor verhindert das */
     private fun cell(t: String): String { val s = if (t.isNotEmpty() && t[0] in "=+-@\t\r'") "'$t" else t; return if (s.any { it in ";\"\r\n" }) "\"${s.replace("\"", "\"\"")}\"" else s }
@@ -66,12 +68,12 @@ object Csv {
             val c = if (cell(3).isEmpty()) (if (price != null && l != null && l > 0) price * l else null) else amount(cell(3)) ?: -1.0
             val why = when { d == null || d > today || d.year < 2000 -> S.csv_bad_date; km == null -> S.csv_bad_km; l == null || l < 0 || l > MAX_FILL -> S.car_problem_liters; c != null && c !in .0..10_000.0 -> S.fill_price_bad; c == null && price == null && cell(4).any { it.isLetterOrDigit() } -> S.fill_unit_bad; else -> 0 }
             if (why != 0) { bad += Bad(line, tr(why)); continue }
-            good += line to Fill(noon(d!!, today), km!!, Math.round(l!! * 100) / 100.0, c?.let { Math.round(it * 100).toInt() }?.takeIf { it > 0 }, cell(6).lowercase() in YES, cell(7).take(60).ifEmpty { null }, cell(5).take(80).ifEmpty { null }, cell(6).lowercase() in NO) }
+            good += line to Fill(noon(d!!, today), km!!, Math.round(l!! * 100) / 100.0, c?.let { Math.round(it * 100).toInt() }?.takeIf { it > 0 }, cell(6).lowercase() in YES, cell(7).take(60).ifEmpty { null }, cell(5).take(80).ifEmpty { null }, cell(6).lowercase() in NO, cell(8).replace(LINES, " ").take(MAX_NOTE).ifEmpty { null }) }
         var out = v; var new = 0; var same = 0; val differs = mutableListOf<Differs>(); val alike = mutableListOf<Fill>()
         val sorted = good.sortedWith(compareBy({ it.second.km }, { it.second.day })); val fits = rising(sorted)
         for ((n, x) in sorted.withIndex()) { val (line, f0) = x; if (n !in fits && v.fills.none { it.km == f0.km }) { bad += Bad(line, tr(S.fill_order)); continue }
             val old = out.fills.firstOrNull { it.km == f0.km }
-            if (old != null) { if (old.day == f0.day && kotlin.math.abs(old.liters - f0.liters) < .006 && old.cost == f0.cost) same++ else differs += Differs(old, f0); continue }
+            if (old != null) { if (old.day == f0.day && kotlin.math.abs(old.liters - f0.liters) < .006 && old.cost == f0.cost && (f0.note == null || f0.note == old.note?.replace(LINES, " ")?.trim())) same++ else differs += Differs(old, f0); continue }
             if (!twins && f0.liters > 0 && f0.cost != null && out.fills.any { it.day == f0.day && kotlin.math.abs(it.liters - f0.liters) < .006 && it.cost == f0.cost }) { alike += f0; continue }
             val f = if (out.fills.none { it.km < f0.km }) f0.copy(gap = false) else f0
             val p = out.problem(f); if (p != null) { bad += Bad(line, p); continue }

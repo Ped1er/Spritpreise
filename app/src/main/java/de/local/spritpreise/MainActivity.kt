@@ -35,6 +35,8 @@ class Nav(private val kept: SavedStateHandle) : ViewModel() {
     /** geöffnete Unterseite der Einstellungen */
     var page: Page? get() = Page.entries.firstOrNull { it.name == pageName }; set(v) { pageName = v?.name }
     private var pageName by keep<String?>("seite", null)
+    /** Statistik im Reiter „Fahrzeug“ geöffnet */
+    var stats by keep("statistik", false)
     /** Der Start-Tab ist schon gewählt */
     var started by keep("gestartet", false)
     /** siehe [LocalOpened] */
@@ -62,7 +64,7 @@ class MainActivity : ComponentActivity() {
         if (i.action == "station" || i.action == "place") clear()
         if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { nav.detail = it; nav.opened++; nav.keyEdit = false }
         if (i.action == "place") i.getStringExtra("place")?.takeIf { p -> core.data.places.any { it.id == p } }?.let { p -> nav.detail = null; nav.selected = null; nav.tab = 0; nav.opened++; nav.keyEdit = false; core.update { it.copy(selected = p) } } }
-    private fun clear() { core.stopSeeking(); nav.fill = null; nav.fillAt = null; nav.find = false; nav.cheap = false }
+    private fun clear() { core.stopSeeking(); nav.fill = null; nav.fillAt = null; nav.find = false; nav.cheap = false; nav.stats = false }
     /** Gibt es das Ziel nicht mehr, öffnet sich nur die App */
     private fun shortcut(key: String) { val d = core.data; val id = key.substringAfter(':', ""); if (core.key.isBlank()) return
         val car = if (key.substringBefore(':') != "fill") null else if (id.isEmpty()) d.car else if (d.car != null) d.vehicles.firstOrNull { it.id == id } else null
@@ -90,8 +92,10 @@ class MainActivity : ComponentActivity() {
     BackHandler(nav.detail == null && nav.tab != home) { nav.tab = home }
     BackHandler(nav.detail == null && nav.tab == 0 && nav.selected != null) { nav.selected = null }
     BackHandler(nav.detail == null && nav.tab == 2 && nav.page != null) { nav.page = null }
+    BackHandler(nav.detail == null && nav.tab == 3 && nav.stats) { nav.stats = false }
+    val lost = core.backups.error != null || core.backups.homeless; LaunchedEffect(lost) { if (lost && !core.backups.told) { core.backups.told = true; nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(tr(S.auto_alert), withDismissAction = true, duration = SnackbarDuration.Long) } }
     val rail = windowWidth() >= WIDE; val tabs = listOfNotNull(Triple(tr(S.places), R.ic_map, 0), Triple(tr(S.widget_favs), if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), if (core.data.carTab) Triple(tr(S.car), R.ic_directions_car, 3) else null, Triple(tr(S.settings), R.ic_settings, 2))
-    fun go(n: Int) { if (n == 2) nav.page = null; nav.tab = n }
+    fun go(n: Int) { if (n == 2) nav.page = null; if (n == 3) nav.stats = false; nav.tab = n }
     Box {
         // Auf breiten Bildschirmen steht die Leiste links, dort fehlt eher Höhe als Breite
         Row(Modifier.covered(nav.detail != null)) {
