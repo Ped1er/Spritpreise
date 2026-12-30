@@ -1,5 +1,6 @@
 package de.local.spritpreise.ui
 
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
@@ -51,14 +52,14 @@ fun stamp(ms: Long): String { val t = local(ms); return if (t.toLocalDate() == L
 fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "${num(d)} km"
 
 /** Preis wie an der Preistafel mit hochgestellter 9; vorgelesen wird der volle Betrag. */
-@Composable fun PriceText(p: Int?, style: TextStyle, color: Color = Color.Unspecified, modifier: Modifier = Modifier) {
+@Composable fun PriceText(p: Int?, style: TextStyle, color: Color = Color.Unspecified, modifier: Modifier = Modifier, /** nur vorgelesen */ note: String = "") {
     val t = if (p == null) AnnotatedString("–") else buildAnnotatedString { append("%d%s%02d".format(Locale.ROOT, p / 1000, point, p % 1000 / 10)); withStyle(SpanStyle(fontSize = style.fontSize * .6f, baselineShift = BaselineShift(.55f))) { append("${p % 10}") } }
-    Text(t, modifier.semantics { contentDescription = if (p == null) tr(S.no_price) else tr(S.euros, euro(p)) }, color, style = style, maxLines = 1, softWrap = false)
+    Text(t, modifier.semantics { contentDescription = if (p == null) tr(S.no_price) else tr(S.euros, euro(p)) + note }, color, style = style, maxLines = 1, softWrap = false)
 }
 
 /** Preisschild in der Farbe der Preisstufe, ohne Vergleich neutral */
 @Composable fun PricePill(p: Int?, level: Int?) { val lv = LocalLevels.current; val cs = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(16.dp), color = level?.let { lv.bg[it] } ?: cs.surfaceContainerHighest, contentColor = level?.let { lv.fg[it] } ?: cs.onSurface) { PriceText(p, MaterialTheme.typography.titleLargeEmphasized.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(10.dp, 4.dp)) } }
+    Surface(shape = RoundedCornerShape(16.dp), color = level?.let { lv.bg[it] } ?: cs.surfaceContainerHighest, contentColor = level?.let { lv.fg[it] } ?: cs.onSurface) { PriceText(p, MaterialTheme.typography.titleLargeEmphasized.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(10.dp, 4.dp), note = level?.let { ", " + tr(listOf(S.level_low, S.level_mid, S.level_high)[it]) }.orEmpty()) } }
 
 /** Sehr große Schrift: Nebeneinander passt dann nicht mehr alles */
 @Composable fun large() = LocalDensity.current.fontScale >= 1.5f
@@ -69,6 +70,9 @@ fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "${num(d
         if (!large) { Spacer(Modifier.width(12.dp)); Column(horizontalAlignment = Alignment.End, content = price) }
         Box(Modifier.padding(start = 4.dp).offset(x = 8.dp)) { button() }
     } }
+
+/** Inhalt eines Dialogs, der rollt, wenn der Platz nicht reicht (quer, große Schrift): `AlertDialog` schneidet sonst still ab */
+@Composable fun Roll(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.verticalScroll(rememberScrollState()), content = content)
 
 /** Zählt hoch, wenn eine Meldung oder ein Widget etwas öffnet */
 val LocalOpened = compositionLocalOf { 0 }
@@ -84,17 +88,19 @@ val WIDE = 600.dp; val RAIL = 80.dp
 
 @Composable fun Ic(id: Int, desc: String? = null, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) = Icon(painterResource(id), desc, modifier, tint)
 
-/** Verbundene Schaltflächengruppe (M3 Expressive) als Auswahl; [short] ersetzt [label], wenn der Platz selbst bei kleiner Schrift nicht reicht */
+/** Verbundene Schaltflächengruppe (M3 Expressive) als Auswahl; [short] ersetzt [label], wenn der Platz selbst bei kleiner Schrift nicht reicht; ohne Kurzform stehen die Schaltflächen dann untereinander */
 @Composable fun <T> Choice(options: List<T>, selected: T, label: (T) -> String, modifier: Modifier = Modifier, desc: String = "", short: (T) -> String = label, onSelect: (T) -> Unit) {
     val density = LocalDensity.current; val min = if (density.fontScale > 1.3f) 8.sp else 11.sp; val style = MaterialTheme.typography.labelLarge; val measure = rememberTextMeasurer(); var width by remember { mutableIntStateOf(0) }
-    val tight = width > 0 && with(density) { val each = width / options.size - 16.dp.roundToPx(); options.any { measure.measure(label(it), style.copy(fontSize = min), softWrap = false).size.width > each } }
-    Row(modifier.onSizeChanged { width = it.width }.semantics { if (desc.isNotEmpty()) contentDescription = desc }.selectableGroup(), Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+    val tight = width > 0 && with(density) { val each = width / options.size - 16.dp.roundToPx(); options.any { measure.measure(label(it), style.copy(fontSize = 11.sp), softWrap = false).size.width > each } }
+    val stack = tight && options.all { short(it) == label(it) }; val group = modifier.onSizeChanged { width = it.width }.semantics { if (desc.isNotEmpty()) contentDescription = desc }.selectableGroup()
+    val buttons: @Composable (Modifier) -> Unit = { each ->
         options.forEachIndexed { i, o ->
-            ToggleButton(o == selected, { onSelect(o) }, Modifier.weight(1f).semantics { role = Role.RadioButton }, colors = toggleColors(), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
-                shapes = when (i) { 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes(); options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes(); else -> ButtonGroupDefaults.connectedMiddleButtonShapes() }) {
+            ToggleButton(o == selected, { onSelect(o) }, each.semantics { role = Role.RadioButton }, colors = toggleColors(), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                shapes = if (stack) ButtonGroupDefaults.connectedMiddleButtonShapes() else when (i) { 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes(); options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes(); else -> ButtonGroupDefaults.connectedMiddleButtonShapes() }) {
                 Text(if (tight) short(o) else label(o), Modifier.semantics { if (tight) contentDescription = label(o) }, maxLines = 1, softWrap = false, style = style, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(min, 14.sp, .5.sp)) }
         }
     }
+    if (stack) Column(group, Arrangement.spacedBy(4.dp)) { buttons(Modifier.fillMaxWidth()) } else Row(group, Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) { buttons(Modifier.weight(1f)) }
 }
 
 /** Form für Listen aus eng gesetzten Segmenten: außen stark, innen schwach gerundet */
@@ -118,5 +124,8 @@ fun segment(i: Int, n: Int): RoundedCornerShape { val a = if (i == 0) 24.dp else
 }
 
 /** aktuelle Zeit, in festem Takt aktualisiert */
-@Composable fun ticking(ms: Long): Long { val t by produceState(System.currentTimeMillis(), ms) { while (true) { value = System.currentTimeMillis(); delay(ms) } }; return t }
+@Composable fun ticking(ms: Long): Long { val life = androidx.lifecycle.compose.LocalLifecycleOwner.current // nach einer Pause sofort richtig
+    val t by produceState(System.currentTimeMillis(), ms, life) { life.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { while (true) { value = System.currentTimeMillis(); delay(ms) } } }; return t }
+/** Der Teil der Oberfläche verschwindet wirklich, nicht nur zum Drehen */
+@Composable fun OnGone(f: () -> Unit) { val a = androidx.activity.compose.LocalActivity.current; val g by rememberUpdatedState(f); DisposableEffect(Unit) { onDispose { if (a?.isChangingConfigurations != true) g() } } }
 typealias R = de.local.spritpreise.R.drawable

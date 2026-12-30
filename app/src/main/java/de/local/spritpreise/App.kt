@@ -51,6 +51,7 @@ class Refresh(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
         private val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         fun schedule(ctx: Context, c: Core, policy: ExistingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.UPDATE) {
             val w = WorkManager.getInstance(ctx); val h = c.data.settings.background
+            if (c.keyLost) return // vielleicht nur vorübergehend nicht lesbar
             if (h <= 0 || !c.watching || c.key.isBlank() || c.demo) { w.cancelUniqueWork("verlauf"); return }
             // Zufälliger Versatz: Tankerkönig bittet darum, nicht zu runden Zeiten abzufragen
             w.enqueueUniquePeriodicWork("verlauf", policy, PeriodicWorkRequestBuilder<Refresh>(h.toLong(), TimeUnit.HOURS)

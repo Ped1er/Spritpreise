@@ -408,4 +408,27 @@ class CoreTest {
         val t = Csv.export(v); assertFalse("jpg" in t); assertTrue(t.lines()[0].trim().endsWith(";Notiz")); val r = Csv.read(t, v.copy(fills = emptyList()), false, LocalDate.of(2026, 12, 30))!!; assertEquals(3, r.new); assertEquals(listOf(null, "Öl; \"5W30\" 12.03.2026; nachgefüllt", "=1+1"), r.vehicle.fills.map { it.note })
         Csv.read(t, v, false, LocalDate.of(2026, 12, 30))!!.let { assertEquals(3, it.same); assertEquals(v, it.vehicle) }; Csv.read(t.replace("nachgefüllt", "neu"), v, false, LocalDate.of(2026, 12, 30))!!.let { assertEquals(1, it.differs.size); assertEquals(v, it.vehicle) } // Notiz im Eintrag bleibt
         assertEquals(setOf("474e5046-deaf-4f9b-9a32-9797b778f047.jpg"), AppData(vehicles = listOf(v)).photos); assertTrue(Photos.valid(f[1].photo!!)); listOf("../daten/app.json", "x.jpg", "474e5046-deaf-4f9b-9a32-9797b778f047.jpg/..", "", "474E5046-DEAF-4F9B-9A32-9797B778F047.jpg").forEach { assertFalse(it, Photos.valid(it)) } }
+
+    @Test fun verschluesselt() { val pw = "Drei Bären im Wald"; val s = Seal.create(pw); val data = kotlin.random.Random(1).nextBytes(200_000); val photos = listOf("0a0a0a0a-1111-4222-8333-444444444444.jpg")
+        fun seal(x: Secret, b: ByteArray) = java.io.ByteArrayOutputStream().also { o -> Seal.write(x, photos, o).use { it.write(b) } }.toByteArray()
+        fun read(b: ByteArray, k: ByteArray) = Seal.read(b.inputStream(), k).use { it.readBytes() }
+        fun fails(f: () -> Unit) = try { f(); false } catch (_: java.io.IOException) { true }
+        val file = seal(s, data); assertTrue(read(file, s.key).contentEquals(data)); assertTrue(read(seal(s, ByteArray(0)), s.key).isEmpty())
+        // Jede Datei ist mit dem Passwort allein lesbar, auch mit anders zusammengesetzten Umlauten und Leerzeichen am Rand
+        val h = Seal.head(file.inputStream())!!; assertEquals(photos, h.photos); assertEquals(s.lock, h.lock); assertTrue(Seal.open(h.lock, " Drei Ba\u0308ren im Wald ")!!.key.contentEquals(s.key)); assertNull(Seal.open(h.lock, "Drei Baeren im Wald"))
+        // Neues Passwort, gleicher Schlüssel: Altes lässt sich weiter lesen, das alte Passwort öffnet das neue Schloss nicht
+        val n = Seal.change(s, "ganz anderes Wort"); assertTrue(n.key.contentEquals(s.key)); assertEquals(s.lock.id, n.lock.id); assertNotEquals(s.lock.tag, n.lock.tag); assertNull(Seal.open(n.lock, pw)); assertTrue(read(file, Seal.open(n.lock, "ganz anderes Wort")!!.key).contentEquals(data))
+        // Beschädigtes, Gekürztes, Verändertes und Fremdes fällt auf
+        listOf(file.copyOf(file.size - 1), file.copyOf(file.size - 65_536), file.copyOf(500), file.clone().also { it[file.size / 2] = (it[file.size / 2] + 1).toByte() }).forEach { b -> assertTrue(fails { read(b, s.key) }) }
+        val head = String(file, 13, 60, Charsets.ISO_8859_1).indexOf("\"t\":3"); assertTrue(head > 0); assertTrue(fails { read(file.clone().also { it[13 + head + 4] = '4'.code.toByte() }, s.key) }); assertTrue(fails { read(file, Seal.create("x").key) })
+        assertNull(Seal.head("{\"format\":1}".toByteArray().inputStream())); assertNull(Seal.head(ByteArray(3).inputStream())); assertTrue(fails { Seal.head(file.copyOf(40).inputStream()) }); assertTrue(fails { Seal.head((file.copyOf(9) + byteArrayOf(127, 0, 0, 0) + ByteArray(50)).inputStream()) })
+        listOf(s.lock.copy(m = 2_000_000), s.lock.copy(t = 99), s.lock.copy(p = 0), s.lock.copy(id = "../x"), s.lock.copy(salt = "?"), s.lock.copy(key = "")).forEach { l -> assertFalse(l.sane); assertTrue(fails { Seal.open(l, pw) }) }
+        // Fotos: Größe vorher bekannt, an ihren Namen gebunden
+        listOf(1, 65_000, 65_536, 200_000).forEach { k -> val o = java.io.ByteArrayOutputStream(); Seal.writePhoto(s, photos[0], data.copyOf(k).inputStream(), o); assertEquals(o.size().toLong(), Seal.size(k.toLong())); assertTrue(Seal.readPhoto(s.key, photos[0], o.toByteArray().inputStream()).use { it.readBytes() }.contentEquals(data.copyOf(k))); assertTrue(fails { Seal.readPhoto(s.key, "anders.jpg", o.toByteArray().inputStream()).use { it.readBytes() } }) }
+        assertEquals(photos[0] to s.lock.id, Seal.photo(Seal.photo(photos[0], s.lock.id))); assertNull(Seal.photo(photos[0])); assertTrue(Regex("([a-z2-9]{4}-){4}[a-z2-9]{4}").matches(Seal.suggest())); assertNotEquals(Seal.suggest(), Seal.suggest())
+        // Namen der Stände
+        val at = 1_798_639_248_000; val name = Keep.name(at, "f7334640", s.lock); assertEquals(at to "f7334640", Keep.parse(name)); assertEquals(s.lock.id to s.lock.tag, Keep.lock(name)); assertNull(Keep.lock(Keep.name(at, "f7334640"))); assertNotNull(Keep.parse(name.replace(".spritbak", " (1).spritbak")))
+        val fall = java.time.Instant.parse("2026-10-25T00:30:00Z").toEpochMilli(); assertNotEquals(Keep.name(fall, "f7334640"), Keep.name(fall + HOUR, "f7334640")); listOf(fall, fall + HOUR, fall + 2 * HOUR).forEach { assertEquals(it, Keep.parse(Keep.name(it, "f7334640"))!!.first) }
+        // Öffnet sich auch in Zukunft: feste Datei aus dieser Fassung
+        val lock = Lock(32768, 3, 1, "gBx9XTn0nVEmfYDDkuzijA==", "snu8nU8oQk+RX7iKFzeT4QKIgDkpfHsCBjK0leDjH0MjgfuV1pAcdw51GubGAPqn6IyX9VNLs4aKYYsO", "8e2e10db"); assertNotNull(Seal.open(lock, "Passwort 1.11")) }
 }

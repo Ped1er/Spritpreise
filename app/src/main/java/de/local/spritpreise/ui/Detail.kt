@@ -29,7 +29,10 @@ import de.local.spritpreise.data.*
 import kotlinx.coroutines.launch
 import java.time.*
 
-fun open(ctx: Context, uri: String) { try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri))) } catch (_: ActivityNotFoundException) { Toast.makeText(ctx, tr(S.no_app), Toast.LENGTH_LONG).show() } }
+/** [fail]: wohin die Meldung geht, wenn keine App den Link öffnet; vor einem Blatt sähe man sie unten nicht */
+fun open(ctx: Context, uri: String, fail: (String) -> Unit = { ctx.core.notice = it }) { try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri))) } catch (_: ActivityNotFoundException) { fail(tr(S.no_app)) } }
+/** Auswahl des Systems öffnen; auf manchen Geräten fehlt sie */
+fun <I> androidx.activity.result.ActivityResultLauncher<I>.go(ctx: Context, input: I) = try { launch(input) } catch (_: ActivityNotFoundException) { ctx.core.notice = tr(S.no_app) }
 /** geo: funktioniert mit jeder Karten-App (Organic Maps, OsmAnd, Google Maps …) */
 fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${s.lat},${s.lng}?q=${s.lat},${s.lng}(${Uri.encode(mapLabel(name))})"))) }
     catch (_: ActivityNotFoundException) { open(ctx, "https://www.openstreetmap.org/?mlat=${s.lat}&mlon=${s.lng}#map=17/${s.lat}/${s.lng}") } // keine Karten-App: im Browser zeigen
@@ -38,19 +41,22 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
     var last by remember { mutableStateOf<Station?>(null) }; val s = core.station(id) ?: last; SideEffect { last = s }; val ctx = LocalContext.current; val scope = rememberCoroutineScope(); val cs = MaterialTheme.colorScheme
     if (s == null) { LaunchedEffect(Unit) { nav.detail = null }; return }
     val now = ticking(30_000); val own = core.data.hours[id]; val off = core.official[id]; val info = openInfo(s, own, off, LocalDateTime.now(BERLIN), now)
-    var fuel by rememberSaveable { mutableStateOf(core.fuel) }; var load by remember { mutableStateOf(Load()) }; var menu by remember { mutableStateOf(false) }
+    var fuel by rememberSaveable { mutableStateOf(core.fuel) }; val visit = remember(id) { nav.visits.getOrPut(id) { Nav.Visit() } }; var load by visit::load; var menu by remember { mutableStateOf(false) }
     var edit by rememberSaveable { mutableStateOf(false) }; var alarm by rememberSaveable { mutableStateOf(false) }; var report by rememberSaveable { mutableStateOf(false) }; var rename by rememberSaveable { mutableStateOf(false) }; var web by rememberSaveable { mutableStateOf(false) }; val name = core.data.name(s)
     val snack = nav.snack; val tb = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(); val fav = core.isFav(id)
-    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var job by visit::job; OnOpened { menu = false; edit = false; alarm = false; report = false; rename = false; web = false }
     fun reload(user: Boolean, force: Boolean = false) {
         // Ein still wartender Auftrag (weder lädt er noch zeigt er eine Wartezeit) macht einem neuen Platz
         if (job?.isActive == true) { if (load.busy) return; if (load.waitUntil > 0 && !force) { if (user) load = load.copy(card = true); return }; job?.cancel() }
         load = Load()
-        job = scope.launch { try { core.refreshStation(id, user, force, { load = Load(busy = true, card = load.card) }, { load = Load() }) { t, first -> load = Load(waitUntil = t, card = load.card || first && user) } } catch (e: ApiException) { load = Load(error = e.message, badKey = e.badKey) } }
+        job = core.scope.launch { try { core.refreshStation(id, user, force, { load = Load(busy = true, card = load.card) }, { load = Load() }) { t, first -> load = Load(waitUntil = t, card = load.card || first && user) } } catch (e: ApiException) { load = Load(error = e.message, badKey = e.badKey) } }
     }
-    LaunchedEffect(id) { reload(false) }
+    // Einmal je Öffnen und nach jeder Rückkehr in die App; Drehen zählt nicht. Verlassen beendet das Warten.
+    val act = androidx.activity.compose.LocalActivity.current
+    androidx.lifecycle.compose.LifecycleStartEffect(id) { if (!visit.asked) { visit.asked = true; reload(false) }; onStopOrDispose { if (act?.isChangingConfigurations != true) { visit.asked = false; job?.cancel(); load = Load() } } }
+    OnGone { nav.visits.remove(id, visit) }
     Scaffold(Modifier.nestedScroll(tb.nestedScrollConnection), snackbarHost = { SnackbarHost(snack) }, topBar = {
-        MediumFlexibleTopAppBar({ Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, subtitle = { val flat by remember { derivedStateOf { tb.state.collapsedFraction > .5f } }; Text((if (name != s.title) "${s.title} · " else "") + s.address, maxLines = if (flat) 1 else 2, overflow = TextOverflow.Ellipsis) }, scrollBehavior = tb,
+        MediumFlexibleTopAppBar({ Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, subtitle = { val flat by remember { derivedStateOf { tb.state.collapsedFraction > .5f } }; Text((if (name != s.title) "${s.title} · " else "") + s.address, maxLines = if (flat) 1 else 2, overflow = TextOverflow.Ellipsis) }, scrollBehavior = tb, windowInsets = TopAppBarDefaults.windowInsets.add(WindowInsets(left = side(0.dp, false), right = side(0.dp, false))), // Kopf in einer Linie mit dem Inhalt
             navigationIcon = { IconButton({ nav.detail = null }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_arrow_back, tr(S.back)) } }, actions = {
                 RefreshButton(load.busy) { reload(true) }
                 IconToggleButton(fav, { val a = core.data.alarms[id]; core.toggleFav(s); if (fav) core.scope.launch { if (snack.showSnackbar(tr(S.fav_removed), tr(S.undo), duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) { if (!core.isFav(id)) core.toggleFav(s); a?.let { core.setAlarm(s, it) } } } }) { Ic(if (fav) R.ic_star_fill else R.ic_star, if (fav) tr(S.fav_remove) else tr(S.fav_add), tint = if (fav) cs.primary else cs.onSurfaceVariant) }
@@ -70,13 +76,14 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
                 LocalLevels.current.let { val clock = LocalDateTime.now(BERLIN); val soon = core.data.settings.closingSoon; val l = if (!info.open) 2 else if (info.closing(clock, soon) != null) 1 else 0; Pill(info.label(clock, soon), it.bg[l], it.fg[l], R.ic_schedule) }
                 val old = now - s.at > HOUR; Pill(if (core.demo) tr(S.demo_prices) else if (s.at == 0L) tr(S.no_prices) else tr(S.as_of, stamp(s.at)) + if (old) tr(S.outdated) else "", if (old || core.demo) cs.errorContainer else cs.surfaceContainerHigh, if (old || core.demo) cs.onErrorContainer else cs.onSurfaceVariant)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Fuel.entries.forEach { f -> val on = f == fuel
-                Surface(selected = on, onClick = { fuel = f }, modifier = Modifier.weight(1f).semantics { role = Role.RadioButton }, shape = RoundedCornerShape(if (on) 32.dp else 16.dp), color = if (on) cs.primaryContainer else cs.surfaceContainer) { Column(Modifier.padding(4.dp, 14.dp), horizontalAlignment = Alignment.CenterHorizontally) { Text(f.label, style = MaterialTheme.typography.labelLarge, color = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant); PriceText(s.price(f), MaterialTheme.typography.headlineSmallEmphasized) } } } }
+            val big = large(); Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Fuel.entries.forEach { f -> val on = f == fuel
+                Surface(selected = on, onClick = { fuel = f }, modifier = Modifier.weight(1f).semantics { role = Role.RadioButton }, shape = RoundedCornerShape(if (on) 32.dp else 16.dp), color = if (on) cs.primaryContainer else cs.surfaceContainer) { Column(Modifier.padding(4.dp, 14.dp), horizontalAlignment = Alignment.CenterHorizontally) { Text(if (big) f.short else f.label, Modifier.semantics { contentDescription = f.label }, maxLines = 1, style = MaterialTheme.typography.labelLarge, color = if (on) cs.onPrimaryContainer else cs.onSurfaceVariant); PriceText(s.price(f), MaterialTheme.typography.headlineSmallEmphasized) } } } }
             val mean = remember(s, fuel, now, core.data.hidden, core.data.hours) { if (info.open) core.meanAround(s, fuel) else null }; PriceNotes(s, core.view.copy(fuel = fuel), mean, now, cs.onSurfaceVariant, Modifier.padding(start = 8.dp, top = 12.dp), true)
-            Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp)) {
-                Button({ navigate(ctx, s, name) }, modifier = Modifier.weight(1f).heightIn(min = 56.dp), colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Ic(R.ic_navigation, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.route)) }
-                val a = core.data.alarms[id]; FilledTonalButton({ alarm = true }, modifier = Modifier.weight(1f).heightIn(min = 56.dp).semantics { if (a != null) contentDescription = tr(S.alarm_from, a.fuel.label, euro(a.limit)) }, enabled = !core.demo, shapes = ButtonDefaults.shapes()) { Ic(if (a == null) R.ic_notifications else R.ic_notifications_active, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(if (a == null) tr(S.alarm) else "${a.fuel.short} ≤ ${euro(a.limit)}", maxLines = 1) }
+            val pair: @Composable (Modifier) -> Unit = { half ->
+                Button({ navigate(ctx, s, name) }, modifier = half.heightIn(min = 56.dp), colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Ic(R.ic_navigation, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.route)) }
+                val a = core.data.alarms[id]; FilledTonalButton({ alarm = true }, modifier = half.heightIn(min = 56.dp).semantics { if (a != null) contentDescription = tr(S.alarm_from, a.fuel.label, euro(a.limit)) }, enabled = !core.demo, shapes = ButtonDefaults.shapes()) { Ic(if (a == null) R.ic_notifications else R.ic_notifications_active, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(if (a == null) tr(S.alarm) else "${a.fuel.short} ≤ ${euro(a.limit)}", maxLines = 1) }
             }
+            if (big) Column(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp)) { pair(Modifier.fillMaxWidth()) } else Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp)) { pair(Modifier.weight(1f)) }
             core.data.car?.let { v -> OutlinedButton({ nav.fillAt = id; nav.fill = v.id }, ButtonDefaults.shapes(), Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)) { Ic(R.ic_local_gas_station, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.fill_here)) } }
             if (core.data.alarms[id] != null) MuteCard(Modifier.padding(top = 12.dp))
             Section(tr(S.hours))
@@ -106,35 +113,35 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
             Source()
         }
     }
-    if (edit) HoursEditor(own ?: off?.week() ?: Week(List(8) { listOf(Span(360, 1320)) }), { edit = false }) { w -> core.update { it.copy(hours = it.hours + (id to w)) }; edit = false }
+    if (edit) HoursEditor(own == null && off?.week() == null, own ?: off?.week() ?: Week(List(8) { listOf(Span(360, 1320)) }), { edit = false }) { w -> core.update { it.copy(hours = it.hours + (id to w)) }; edit = false }
     if (web) WebDialog(core, s) { web = false }
     if (rename) RenameDialog(core, s) { rename = false }
     if (alarm) AlarmDialog(core, core.data.alarms[id], fuel, tr(S.alarm), tr(S.now), { s.price(it) }, if (core.isFav(id)) null else tr(S.alarm_adds_fav), { alarm = false }) { core.setAlarm(s, it) }
     if (report) { val type = if (s.isOpen) "wrongStatusClosed" else "wrongStatusOpen"
         AlertDialog({ report = false }, { TextButton({ report = false; core.scope.launch { val t = try { core.complain(id, type) { t -> core.scope.launch { snack.showSnackbar(tr(S.report_wait, (t - System.currentTimeMillis() + 999) / 1000)) } }; tr(S.report_sent) } catch (e: ApiException) { e.message!! }; snack.currentSnackbarData?.dismiss(); snack.showSnackbar(t) } }) { Text(tr(S.report)) } }, dismissButton = { TextButton({ report = false }) { Text(tr(S.cancel)) } }, icon = { Ic(R.ic_flag) }, title = { Text(if (s.isOpen) tr(S.report_closed) else tr(S.report_open)) },
-            text = { Text(tr(S.report_text, if (s.isOpen) tr(S.open_low) else tr(S.closed_low))) }) }
+            text = { Roll { Text(tr(S.report_text, if (s.isOpen) tr(S.open_low) else tr(S.closed_low))) } }) }
 }
 
 /** Hinweis bei Alarmen ohne Erlaubnis für Benachrichtigungen */
-@Composable fun MuteCard(modifier: Modifier) { val ctx = LocalContext.current; val cs = MaterialTheme.colorScheme; var show by rememberSaveable { mutableStateOf(true) }
+@Composable fun MuteCard(modifier: Modifier) { val ctx = LocalContext.current; val cs = MaterialTheme.colorScheme; val core = ctx.core
     var allowed by remember { mutableStateOf(mayNotify(ctx)) }; androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { allowed = mayNotify(ctx); onPauseOrDispose { } }
-    if (show && !allowed) Surface(modifier, segment(0, 1), cs.errorContainer) { Row(Modifier.padding(16.dp, 8.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) { Text(tr(S.mute), Modifier.weight(1f)); TextButton({ ctx.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)) }) { Text(tr(S.allow)) }; IconButton({ show = false }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_close, tr(S.notice_close)) } } } }
+    if (!core.muteSeen && !allowed) Surface(modifier, segment(0, 1), cs.errorContainer) { Row(Modifier.padding(16.dp, 8.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) { Text(tr(S.mute), Modifier.weight(1f)); TextButton({ ctx.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)) }) { Text(tr(S.allow)) }; IconButton({ core.muteSeen = true }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_close, tr(S.notice_close)) } } } }
 
 @Composable private fun RenameDialog(core: Core, s: Station, onClose: () -> Unit) {
     // Alter Name ist markiert: einfach lostippen ersetzt ihn
     var n by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(core.data.name(s).let { TextFieldValue(it, TextRange(0, it.length)) }) }; val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     fun save(t: String) { core.update { it.renamed(s, t) }; onClose() }
-    AlertDialog(onClose, { TextButton({ save(n.text) }, enabled = n.text.isNotBlank()) { Text(tr(S.save)) } }, dismissButton = { if (s.id in core.data.names) TextButton({ save("") }) { Text(tr(S.reset)) }; TextButton(onClose) { Text(tr(S.cancel)) } }, icon = { Ic(R.ic_edit) }, title = { Text(tr(S.station_rename)) }, text = {
-        OutlinedTextField(n, { if (it.text.length <= 40 || it.text.length < n.text.length) n = it }, Modifier.focusRequester(focus), singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { if (n.text.isNotBlank()) save(n.text) }, label = { Text(tr(S.name)) }, supportingText = { Text(tr(S.name_original, s.title)) }) })
+    AlertDialog(onClose, { TextButton({ save(n.text) }, enabled = n.text.isNotBlank()) { Text(tr(S.save)) } }, dismissButton = { if (s.id in core.data.names) TextButton({ save("") }) { Text(tr(S.reset)) }; TextButton(onClose) { Text(tr(S.cancel)) } }, icon = { Ic(R.ic_edit) }, title = { Text(tr(S.station_rename)) }, text = { Roll {
+        OutlinedTextField(n, { if (it.text.length <= 40 || it.text.length < n.text.length) n = it }, Modifier.focusRequester(focus), singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { if (n.text.isNotBlank()) save(n.text) }, label = { Text(tr(S.name)) }, supportingText = { Text(tr(S.name_original, s.title)) }) } })
 }
 
 @Composable private fun WebDialog(core: Core, s: Station, onClose: () -> Unit) {
     val own = core.data.webs[s.id]; var t by rememberSaveable { mutableStateOf(own.orEmpty()) }; val u = webAddress(t); val brand = brandSite(s)
     fun save() { if (u != null) { core.update { it.copy(webs = it.webs + (s.id to u)) }; onClose() } }
-    AlertDialog(onClose, { TextButton({ save() }, enabled = u != null) { Text(tr(S.save)) } }, dismissButton = { if (own != null) TextButton({ core.update { it.copy(webs = it.webs - s.id) }; onClose() }) { Text(if (brand != null) tr(S.reset) else tr(S.remove)) }; TextButton(onClose) { Text(tr(S.cancel)) } }, icon = { Ic(R.ic_open_in_new) }, title = { Text(tr(S.web_station)) }, text = {
+    AlertDialog(onClose, { TextButton({ save() }, enabled = u != null) { Text(tr(S.save)) } }, dismissButton = { if (own != null) TextButton({ core.update { it.copy(webs = it.webs - s.id) }; onClose() }) { Text(if (brand != null) tr(S.reset) else tr(S.remove)) }; TextButton(onClose) { Text(tr(S.cancel)) } }, icon = { Ic(R.ic_open_in_new) }, title = { Text(tr(S.web_station)) }, text = { Roll {
         OutlinedTextField(t, { t = it }, singleLine = true, isError = t.isNotBlank() && u == null, keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, false, KeyboardType.Uri, ImeAction.Done), keyboardActions = KeyboardActions { save() }, label = { Text(tr(S.address)) }, placeholder = { Text(tr(S.web_example)) },
-            supportingText = { Text(if (t.isNotBlank() && u == null) tr(S.web_invalid) else if (brand != null) tr(S.web_replaces, webLabel(brand)) else tr(S.only_here)) }) })
+            supportingText = { Text(if (t.isNotBlank() && u == null) tr(S.web_invalid) else if (brand != null) tr(S.web_replaces, webLabel(brand)) else tr(S.only_here)) }) } })
 }
 
 @Composable private fun HourLine(n: String, t: String, today: Boolean) = Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) { val st = if (today) MaterialTheme.typography.bodyLargeEmphasized else MaterialTheme.typography.bodyLarge; val c = if (today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface; Text(n, Modifier.weight(1f), c, style = st); Text(t, color = c, style = st) }
@@ -161,16 +168,17 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
     } })
 }
 
-@Composable private fun HoursEditor(start: Week, onClose: () -> Unit, onSave: (Week) -> Unit) {
+@Composable private fun HoursEditor(/** Zeiten des Betreibers unbekannt, [start] ist nur eine Vorlage */ blank: Boolean, start: Week, onClose: () -> Unit, onSave: (Week) -> Unit) {
     val days = rememberSaveable(saver = androidx.compose.runtime.saveable.Saver<androidx.compose.runtime.snapshots.SnapshotStateList<List<Span>>, String>({ l -> l.joinToString("|") { d -> d.joinToString(",") { "${it.from}-${it.to}" } } }, { t -> mutableStateListOf<List<Span>>().apply { addAll(t.split("|").map { d -> if (d.isEmpty()) emptyList() else d.split(",").map { it.split("-").let { (a, b) -> Span(a.toInt(), b.toInt()) } } }) } })) { mutableStateListOf<List<Span>>().apply { addAll(start.days) } }; var discard by rememberSaveable { mutableStateOf(false) }; var open by rememberSaveable { mutableIntStateOf(-1) }; val cs = MaterialTheme.colorScheme
     var pick by rememberSaveable { mutableStateOf<Triple<Int, Int, Boolean>?>(null) } // Tag, Zeitspanne, Beginn?
     fun result() = Week(days.map { d -> d.map { if (it.from == it.to) Span(0, 1440) else it }.distinct().sortedBy { it.from } })
     if (discard) { AlertDialog({}, { TextButton({ onSave(result()) }) { Text(tr(S.save)) } }, dismissButton = { TextButton(onClose) { Text(tr(S.discard)) } }, title = { Text(tr(S.hours_save)) }); return }
     ModalBottomSheet({ if (days.toList() == start.days) onClose() else discard = true }, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) { Text(tr(S.hours), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmallEmphasized); Button({ onSave(result()) }, colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Text(tr(S.save)) } }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), Arrangement.spacedBy(2.dp)) { days.forEachIndexed { i, l ->
+        val big = large() // sonst zerreißt es die Wörter
+        FlowRow(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 12.dp), Arrangement.SpaceBetween, Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { Text(tr(S.hours), style = MaterialTheme.typography.headlineSmallEmphasized); Button({ onSave(result()) }, colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Text(tr(S.save)) } }
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), Arrangement.spacedBy(2.dp)) { if (blank) Text(tr(S.hours_template), Modifier.padding(8.dp, 0.dp, 8.dp, 12.dp), cs.error); days.forEachIndexed { i, l ->
             Segment(i, 8, onClick = { open = if (open == i) -1 else i }, color = if (open == i) cs.secondaryContainer else cs.surfaceContainerHigh) {
-                Row(verticalAlignment = Alignment.CenterVertically) { if (l.size > 1) Column(Modifier.weight(1f)) { Text(dayName(i)); Text(l.label(), color = cs.onSurfaceVariant) } else { Text(dayName(i), Modifier.weight(1f)); Text(l.label(), color = cs.onSurfaceVariant) }; Ic(if (open == i) R.ic_expand_less else R.ic_expand_more, null, Modifier.padding(start = 8.dp)) }
+                Row(verticalAlignment = Alignment.CenterVertically) { if (l.size > 1 || big) Column(Modifier.weight(1f)) { Text(dayName(i)); Text(l.label(), color = cs.onSurfaceVariant) } else { Text(dayName(i), Modifier.weight(1f)); Text(l.label(), color = cs.onSurfaceVariant) }; Ic(if (open == i) R.ic_expand_less else R.ic_expand_more, null, Modifier.padding(start = 8.dp)) }
                 if (open == i) { val all = l.any { it.from == 0 && it.to == 1440 }
                     Choice(listOf(0, 1, 2), if (l.isEmpty()) 0 else if (all) 2 else 1, { listOf(tr(S.shut), tr(S.times), tr(S.all_day_short))[it] }, Modifier.fillMaxWidth().padding(vertical = 8.dp), dayName(i)) { days[i] = when (it) { 0 -> emptyList(); 2 -> listOf(Span(0, 1440)); else -> if (l.isEmpty() || all) listOf(Span(360, 1320)) else l } }
                     if (!all) l.forEachIndexed { k, sp -> Row(verticalAlignment = Alignment.CenterVertically) { OutlinedButton({ pick = Triple(i, k, true) }, Modifier.semantics { contentDescription = tr(S.opens_at, clock(sp.from)) }) { Text(clock(sp.from)) }; Text(tr(S.until), Modifier.padding(horizontal = 12.dp)); OutlinedButton({ pick = Triple(i, k, false) }, Modifier.semantics { contentDescription = tr(S.closes_at, clock(sp.to)) }) { Text(clock(sp.to)) }; Spacer(Modifier.weight(1f)); if (l.size > 1) IconButton({ days[i] = l.filterIndexed { x, _ -> x != k } }) { Ic(R.ic_delete, tr(S.span_remove)) } } }

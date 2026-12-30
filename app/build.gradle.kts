@@ -13,8 +13,8 @@ android {
         applicationId = "de.local.spritpreise"
         minSdk = 26
         targetSdk = 37
-        versionCode = 11
-        versionName = "1.10"
+        versionCode = 12
+        versionName = "1.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Eine APK für alle Handys: arm64 = heutige, armeabi-v7a = ältere und sehr einfache. Mit -Pemulator nur x86_64.
         ndk { abiFilters += if (providers.gradleProperty("emulator").isPresent) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
@@ -48,6 +48,9 @@ dependencies {
     implementation("androidx.glance:glance-appwidget:1.2.0")
     implementation("androidx.glance:glance-material3:1.2.0")
     implementation("org.maplibre.gl:android-sdk-opengl:13.8.1")
+    // Verschlüsselte Sicherungen: AES-256-GCM als Strom und Argon2id
+    implementation("com.google.crypto.tink:tink-android:1.24.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation(bom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

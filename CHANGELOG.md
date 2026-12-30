@@ -1,5 +1,41 @@
 # Änderungen
 
+## 1.11 (30.12.2026)
+
+**Verschlüsselte Sicherungen**
+
+- Automatische Sicherungen und solche von Hand lassen sich mit einem Passwort verschlüsseln, samt Fotos der Kassenbons. Beim Einrichten ist das vorausgewählt und abwählbar.
+- Vorhandene automatische Sicherungen stellt die App um. Die unverschlüsselte Fassung löscht sie erst, wenn die verschlüsselte nachweislich lesbar ist.
+- Passwort vorschlagen, prüfen und ändern unter „Daten und Info“. Ohne Passwort lassen sich verschlüsselte Sicherungen auf einem anderen Gerät nicht öffnen.
+- Die CSV-Datei bleibt lesbar
+
+**API-Key**
+
+- Liegt auf dem Gerät jetzt verschlüsselt, der Schlüssel dafür im Android Keystore
+
+**Bedienung und Texte**
+
+- Der Tab „Fahrzeug“ heißt jetzt wie seine Seite: „Tankbuch“
+- Bezeichnungen und Hinweise in beiden Sprachen verständlicher und einheitlicher, neu mit Anleitung für die Widgets
+- Beim Bearbeiten der Öffnungszeiten sagt die App, wenn die Zeiten des Betreibers fehlen und nur eine Vorlage da steht
+- „Preisalarme“ in den Einstellungen führt direkt zur Abfrage im Hintergrund
+- Schlägt eine automatische Sicherung fehl, bietet die App das an, was wirklich hilft
+- Vorlesehilfen erfahren, ob ein Preis für die Umgebung günstig oder teuer ist
+
+**Behoben**
+
+- Nach einem Tipp auf „Aktualisieren“ konnte jede Rückkehr zu „Orte“ oder „Favoriten“ neu laden und den Hinweis zum Abfragelimit zeigen, obwohl die Preise noch galten
+- Drehen fragt auf der Detailseite nicht mehr neu ab und bricht weder Key-Prüfung noch Standortsuche ab
+- Wurde bei offenem Filter ein anderer Ort über Widget oder Shortcut geöffnet, übernahm er den Umkreis des vorigen
+- Ein selbst gewählter Kartenausschnitt bleibt beim Drehen und bei kleinen Bewegungen des Standorts erhalten
+- Eine misslungene automatische Sicherung wird bald nachgeholt, nicht erst zum nächsten Termin
+- Nach dem Einlesen in eine leere App gelten Häufigkeit und Anzahl der automatischen Sicherung aus dem eingelesenen Stand
+- Die Kachel für die Schnelleinstellungen meldet, wenn sie schon vorhanden ist
+- Bei großer Schrift ist nichts mehr abgeschnitten oder mitten im Wort getrennt (Preisalarm, Auswahlknöpfe, Öffnungszeiten)
+- Kalender und lange Hinweise in Dialogen lassen sich quer und bei großer Schrift ganz lesen und bedienen
+- Auf breiten Bildschirmen steht der Titel der Detailseite über dem Inhalt statt am linken Rand
+- Automatische Sicherungen in der doppelten Stunde bei der Zeitumstellung im Herbst sind eindeutig benannt
+
 ## 1.10 (30.12.2026)
 
 **Statistik**

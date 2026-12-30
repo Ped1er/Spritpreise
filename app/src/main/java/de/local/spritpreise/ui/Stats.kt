@@ -36,7 +36,7 @@ import kotlin.math.*
     // Vor der ersten Tankfüllung gibt es nichts zu zeichnen
     val shown = Days(maxOf(period.span.from, minOf(first ?: period.span.from, period.span.to)), period.span.to); val open: (Tanked) -> Unit = { edit = it.car.id to it.fill.km }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).verticalScroll(rememberScrollState()).padding(horizontal = side(12.dp)).padding(top = 12.dp, bottom = 24.dp), Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) { IconButton(onBack, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_arrow_back, tr(S.back)) }; Text(tr(S.stats), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized) }
+        Row(verticalAlignment = Alignment.CenterVertically) { IconButton(onBack, modifier = Modifier.offset(x = (-8).dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_arrow_back, tr(S.back)) }; Text(tr(S.stats), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized) }
         if (all.size > 1) Chips(listOf("") + all.map { it.id }, cars.singleOrNull()?.id.takeIf { who.isNotEmpty() }.orEmpty(), { id -> if (id.isEmpty()) tr(S.cars_all) else all.first { it.id == id }.name }) { who = it }
         Chips(Range.entries, range, { it.label }) { range = it }
         if (range == Range.FREE) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { DayButton(S.from_day, from) { from = it }; DayButton(S.to_day, to) { to = it } }
@@ -57,14 +57,14 @@ import kotlin.math.*
     edit?.let { (id, km) -> all.firstOrNull { it.id == id }?.let { v -> v.fills.firstOrNull { it.km == km }?.let { FillDialog(core, v, it) { edit = null } } } }
 }
 private fun litres(d: Double) = tr(S.liters_l, "%,.2f".format(loc, d))
-private fun percent(n: Int) = if (n == 0) "±0 %" else "${if (n > 0) "+" else "−"}${abs(n)} %"
+private fun percent(n: Int) = tr(S.percent, if (n == 0) "±0" else "${if (n > 0) "+" else "−"}${abs(n)}")
 
 /** Auswahl, die umbricht statt seitlich zu scrollen */
 @Composable private fun <T> Chips(l: List<T>, on: T, label: (T) -> String, pick: (T) -> Unit) = FlowRow(Modifier.selectableGroup(), Arrangement.spacedBy(8.dp)) { l.forEach { x -> FilterChip(x == on, { pick(x) }, { Text(label(x), maxLines = 1, overflow = TextOverflow.Ellipsis) }, Modifier.semantics { role = Role.RadioButton }) } }
 
 @Composable private fun DayButton(text: Int, day: Long, set: (Long) -> Unit) { var pick by rememberSaveable { mutableStateOf(false) }; OutlinedButton({ pick = true }) { Text(tr(text, date(LocalDate.ofEpochDay(day)))) }
     if (pick) { val now = LocalDate.now(BERLIN); val st = rememberDatePickerState(day * DAY, yearRange = 2000..now.year, selectableDates = object : SelectableDates { override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= now.toEpochDay() * DAY })
-        DatePickerDialog({ pick = false }, { TextButton({ st.selectedDateMillis?.let { set(Math.floorDiv(it, DAY)) }; pick = false }) { Text(tr(S.apply)) } }, dismissButton = { TextButton({ pick = false }) { Text(tr(S.cancel)) } }) { DatePicker(st) } } }
+        DatePickerDialog({ pick = false }, { TextButton({ st.selectedDateMillis?.let { set(Math.floorDiv(it, DAY)) }; pick = false }) { Text(tr(S.apply)) } }, dismissButton = { TextButton({ pick = false }) { Text(tr(S.cancel)) } }) { DatePicker(st, Modifier.verticalScroll(rememberScrollState())) } } }
 
 @Composable private fun Small(t: String, modifier: Modifier = Modifier) = Text(t, modifier, MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 @Composable private fun Card(title: Int, value: String, notes: List<String>, chart: @Composable () -> Unit) = Surface(Modifier.fillMaxWidth(), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.surfaceContainer) { Column(Modifier.padding(16.dp)) {
@@ -130,7 +130,7 @@ private fun brief(d: LocalDate) = d.format(DateTimeFormatter.ofPattern(if (point
 @Composable private fun Stations(st: Stats, names: Boolean, open: (Tanked) -> Unit) { val l = remember(st) { st.stations() }; if (l.all { it.name == null }) return; var every by rememberSaveable { mutableStateOf(false) }; var on by rememberSaveable(st) { mutableStateOf<Int?>(null) }; val shown = if (every || l.size <= 6) l.size else 5; val n = shown + if (shown < l.size) 1 else 0
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { Section(tr(S.per_station))
         l.take(shown).forEachIndexed { i, v -> Segment(i, n, onClick = { on = if (on == i) null else i }) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(v.name ?: tr(S.station_unknown), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Small(listOfNotNull(tr(S.fills_n, v.fills.size), litres(v.sums.liters), v.sums.price?.let { "Ø ${tr(S.per_liter, num(it, 3))}" }, v.fills.count { it.fill.cost == null }.takeIf { it > 0 && v.sums.cost > 0 }?.let { tr(S.unpaid_n, it) }).joinToString(" · ")); if (large() && v.sums.cost > 0) Text(money(v.sums.cost), style = MaterialTheme.typography.titleMedium) }; if (!large() && v.sums.cost > 0) Text(money(v.sums.cost), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleMedium) }
+                Small(listOfNotNull(tr(S.fills_n, v.fills.size), litres(v.sums.liters), v.sums.price?.let { tr(S.mean_price, tr(S.per_liter, num(it, 3))) }, v.fills.count { it.fill.cost == null }.takeIf { it > 0 && v.sums.cost > 0 }?.let { tr(S.unpaid_n, it) }).joinToString(" · ")); if (large() && v.sums.cost > 0) Text(money(v.sums.cost), style = MaterialTheme.typography.titleMedium) }; if (!large() && v.sums.cost > 0) Text(money(v.sums.cost), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleMedium) }
             if (on == i) { Spacer(Modifier.height(8.dp)); Fills(v.fills, names, open) } } }
         if (shown < l.size) Segment(shown, n, onClick = { every = true }) { Text(tr(S.show_n, l.size), color = MaterialTheme.colorScheme.primary) } } }
 

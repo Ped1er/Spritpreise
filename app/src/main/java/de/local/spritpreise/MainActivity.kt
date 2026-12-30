@@ -46,6 +46,11 @@ class Nav(private val kept: SavedStateHandle) : ViewModel() {
     /** offene Aufträge eines Shortcuts an die Ortsansicht: Suche öffnen, günstigste Tankstelle wählen */
     var find by keep("suchen", false); var cheap by mutableStateOf(false)
     val snack = SnackbarHostState()
+    /** Ausschnitt der Karte, übersteht Drehen und den Wechsel hell/dunkel */
+    val view = MapMemory()
+    /** Ladezustand der offenen Detailseiten: Drehen soll nichts verwerfen und nichts neu auslösen */
+    class Visit { var load by mutableStateOf(de.local.spritpreise.data.Load()); var job: kotlinx.coroutines.Job? = null; var asked = false }
+    val visits = HashMap<String, Visit>()
 }
 
 class MainActivity : ComponentActivity() {
@@ -59,11 +64,11 @@ class MainActivity : ComponentActivity() {
             AppTheme(mode) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { if (core.key.isBlank()) Welcome(core) else CompositionLocalProvider(LocalOpened provides nav.opened) { Main(nav) } } }
         }
     }
+    override fun onStart() { super.onStart(); core.retryKey() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
     private fun handle(i: Intent) { if (i.action == SHORTCUT) i.getStringExtra("shortcut")?.let(::shortcut)
-        if (i.action == "station" || i.action == "place") clear()
-        if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { nav.detail = it; nav.opened++; nav.keyEdit = false }
-        if (i.action == "place") i.getStringExtra("place")?.takeIf { p -> core.data.places.any { it.id == p } }?.let { p -> nav.detail = null; nav.selected = null; nav.tab = 0; nav.opened++; nav.keyEdit = false; core.update { it.copy(selected = p) } } }
+        if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { clear(); nav.detail = it; nav.opened++; nav.keyEdit = false }
+        if (i.action == "place") i.getStringExtra("place")?.takeIf { p -> core.data.places.any { it.id == p } }?.let { p -> clear(); nav.detail = null; nav.selected = null; nav.tab = 0; nav.opened++; nav.keyEdit = false; core.update { it.copy(selected = p) } } }
     private fun clear() { core.stopSeeking(); nav.fill = null; nav.fillAt = null; nav.find = false; nav.cheap = false; nav.stats = false }
     /** Gibt es das Ziel nicht mehr, öffnet sich nur die App */
     private fun shortcut(key: String) { val d = core.data; val id = key.substringAfter(':', ""); if (core.key.isBlank()) return
@@ -93,8 +98,11 @@ class MainActivity : ComponentActivity() {
     BackHandler(nav.detail == null && nav.tab == 0 && nav.selected != null) { nav.selected = null }
     BackHandler(nav.detail == null && nav.tab == 2 && nav.page != null) { nav.page = null }
     BackHandler(nav.detail == null && nav.tab == 3 && nav.stats) { nav.stats = false }
-    val lost = core.backups.error != null || core.backups.homeless; LaunchedEffect(lost) { if (lost && !core.backups.told) { core.backups.told = true; nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(tr(S.auto_alert), withDismissAction = true, duration = SnackbarDuration.Long) } }
-    val rail = windowWidth() >= WIDE; val tabs = listOfNotNull(Triple(tr(S.places), R.ic_map, 0), Triple(tr(S.widget_favs), if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), if (core.data.carTab) Triple(tr(S.car), R.ic_directions_car, 3) else null, Triple(tr(S.settings), R.ic_settings, 2))
+    LaunchedEffect(Unit) { if (core.backups.hint()) core.scope.launch { nav.snack.showSnackbar(tr(S.seal_hint), withDismissAction = true, duration = SnackbarDuration.Long) } }
+    val lost = core.backups.error != null || core.backups.homeless || core.data.settings.backup && core.backups.undecided && core.backups.window == null /* wird gerade gefragt */; LaunchedEffect(lost) { if (lost && !core.backups.told) { core.backups.told = true; core.scope.launch { nav.snack.showSnackbar(tr(S.auto_alert), withDismissAction = true, duration = SnackbarDuration.Long) } } }
+    LaunchedEffect(core.notice) { core.notice?.let { t -> core.notice = null; core.scope.launch { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(t) } } }
+    PasswordWindow(core.backups) { t -> core.scope.launch { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(t) } }
+    val rail = windowWidth() >= WIDE; val tabs = listOfNotNull(Triple(tr(S.places), R.ic_map, 0), Triple(tr(S.widget_favs), if (nav.tab == 1) R.ic_star_fill else R.ic_star, 1), if (core.data.carTab) Triple(tr(S.book), R.ic_directions_car, 3) else null, Triple(tr(S.settings), R.ic_settings, 2))
     fun go(n: Int) { if (n == 2) nav.page = null; if (n == 3) nav.stats = false; nav.tab = n }
     Box {
         // Auf breiten Bildschirmen steht die Leiste links, dort fehlt eher Höhe als Breite

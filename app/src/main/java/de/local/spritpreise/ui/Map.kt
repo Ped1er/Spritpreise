@@ -31,8 +31,13 @@ private const val AREA = "umkreis"
 
 private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, val closedFg: Int, val edge: Int, val area: Int)
 
+/** Ausschnitt der Karte. [own]: vom Nutzer gewählt, sonst passt sich die Karte dem Umkreis an */
+class MapMemory { var own = false; var place: Place? = null; var camera: org.maplibre.android.camera.CameraPosition? = null
+    /** Kleine Bewegungen des eigenen Standorts sind kein neuer Ort */
+    fun fits(p: Place) = own && place.let { it != null && it.id == p.id && it.radius == p.radius && distanceKm(it.lat, it.lng, p.lat, p.lng) <= .3 } }
+
 /** Karte mit Preisschildern. Alle Tankstellen erscheinen als Punkt; Preisschilder weichen sich aus, günstige zuerst. */
-@Composable fun StationMap(entries: List<Entry>, prices: List<Int>, fuel: Fuel, selected: String?, focus: Int, place: Place, /** von der Statusleiste verdeckt */ top: Dp, /** von der Liste verdeckt */ bottom: Dp, modifier: Modifier, onReady: () -> Unit, onSelect: (String?) -> Unit) {
+@Composable fun StationMap(memory: MapMemory, entries: List<Entry>, prices: List<Int>, fuel: Fuel, selected: String?, focus: Int, place: Place, /** von der Statusleiste verdeckt */ top: Dp, /** von der Liste verdeckt */ bottom: Dp, modifier: Modifier, onReady: () -> Unit, onSelect: (String?) -> Unit) {
     val ctx = LocalContext.current; val density = LocalDensity.current; val dark = LocalDark.current; val lv = LocalLevels.current; val cs = MaterialTheme.colorScheme
     val colors = remember(cs, dark) { Colors(lv.bg.map { it.toArgb() }, lv.fg.map { it.toArgb() }, cs.surfaceVariant.toArgb(), cs.onSurfaceVariant.toArgb(), cs.surface.toArgb(), cs.primary.toArgb()) }
     val view = remember { MapLibre.getInstance(ctx.applicationContext); MapView(ctx, MapLibreMapOptions.createFromAttributes(ctx).textureMode(true).compassEnabled(false).logoEnabled(false).rotateGesturesEnabled(false).tiltGesturesEnabled(false)
@@ -56,6 +61,8 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
                 ?: m.queryRenderedFeatures(RectF(c.x - r, c.y - r, c.x + r, c.y + r), "$SRC-punkt").minByOrNull { f -> (f.geometry() as? Point)?.let { m.projection.toScreenLocation(LatLng(it.latitude(), it.longitude())).let { q -> hypot(q.x - c.x, q.y - c.y) } } ?: 1e9f }
             select(hit?.getStringProperty("id")); true
         }
+        if (memory.fits(place)) memory.camera?.let { m.moveCamera(CameraUpdateFactory.newCameraPosition(it)) }
+        m.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) memory.own = true }; m.addOnCameraIdleListener { memory.camera = m.cameraPosition }
         view.contentDescription = tr(S.map_desc); map = m
     } }
     LaunchedEffect(map, dark) { val m = map ?: return@LaunchedEffect; style = null
@@ -83,10 +90,10 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
     }
     LaunchedEffect(style, place.lat, place.lng, place.radius) { style?.takeIf { it.isFullyLoaded }?.getSourceAs<GeoJsonSource>(AREA)?.setGeoJson(FeatureCollection.fromFeatures(listOf(Feature.fromGeometry(LineString.fromLngLats(ring(place).map { Point.fromLngLat(it.longitude, it.latitude) })), Feature.fromGeometry(Point.fromLngLat(place.lng, place.lat))))) }
     // Verdeckten Bereich unter der Liste aussparen, dann den Umkreis einpassen
-    var fit by remember { mutableIntStateOf(0) }
+    var fit by remember { mutableIntStateOf(0) }; val fitted = remember { intArrayOf(0) }
     LaunchedEffect(map, bottom) { val m = map ?: return@LaunchedEffect; with(density) { val b = bottom.roundToPx(); m.uiSettings.setAttributionGravity(Gravity.BOTTOM or Gravity.END); m.uiSettings.setAttributionMargins(0, 0, 8.dp.roundToPx(), b + 8.dp.roundToPx()) } }
     // Nur bei Orts- oder Umkreiswechsel und auf Knopfdruck, damit ein selbst gewählter Ausschnitt erhalten bleibt
-    LaunchedEffect(map, place.id, place.lat, place.lng, place.radius, fit) { val m = map ?: return@LaunchedEffect; with(density) {
+    LaunchedEffect(map, place.id, place.lat, place.lng, place.radius, fit) { val m = map ?: return@LaunchedEffect; if (memory.fits(place) && fit == fitted[0]) return@LaunchedEffect; fitted[0] = fit; memory.own = false; memory.place = place; with(density) {
         val b = bottom.roundToPx(); val pad = 12.dp.roundToPx(); val box = LatLngBounds.Builder().includes(ring(place)).build()
         m.animateCamera(CameraUpdateFactory.newLatLngBounds(box, pad, pad + (16.dp + top).roundToPx(), pad, b + pad), 450)
     } }
@@ -94,9 +101,10 @@ private class Colors(val bg: List<Int>, val fg: List<Int>, val closedBg: Int, va
     var shown by remember { mutableStateOf(selected) }
     LaunchedEffect(map, selected) { val m = map ?: return@LaunchedEffect; if (shown == selected) return@LaunchedEffect; shown = selected; if (focused != focus) return@LaunchedEffect; val e = entries.firstOrNull { it.s.id == selected } ?: return@LaunchedEffect
         val c = m.projection.toScreenLocation(LatLng(e.s.lat, e.s.lng)); val h = view.height - with(density) { bottom.toPx() }; val edge = with(density) { 48.dp.toPx() }
-        if (c.x < edge || c.x > view.width - edge || c.y < edge || c.y > h - 8) m.animateCamera(CameraUpdateFactory.newLatLng(m.projection.fromScreenLocation(PointF(m.cameraPosition.target!!.let { m.projection.toScreenLocation(it) }.x + c.x - view.width / 2f, m.projection.toScreenLocation(m.cameraPosition.target!!).y + c.y - h / 2f))), 450) }
+        if (c.x < edge || c.x > view.width - edge || c.y < edge || c.y > h - 8) { memory.own = true; m.animateCamera(CameraUpdateFactory.newLatLng(m.projection.fromScreenLocation(PointF(m.cameraPosition.target!!.let { m.projection.toScreenLocation(it) }.x + c.x - view.width / 2f, m.projection.toScreenLocation(m.cameraPosition.target!!).y + c.y - h / 2f))), 450) } }
     // Aus der Liste gewählt: Tankstelle in die Mitte des sichtbaren Bereichs holen und bei Bedarf heranzoomen
     LaunchedEffect(map, focus) { val m = map ?: return@LaunchedEffect; if (focused == focus) return@LaunchedEffect; focused = focus; val s = entries.firstOrNull { it.s.id == selected }?.s ?: return@LaunchedEffect
+        memory.own = true
         // Innenabstand ausdrücklich setzen: Die Karte behält sonst den der letzten Kamerafahrt
         m.animateCamera(CameraUpdateFactory.newCameraPosition(org.maplibre.android.camera.CameraPosition.Builder(m.cameraPosition).target(LatLng(s.lat, s.lng)).zoom(maxOf(m.cameraPosition.zoom, 13.0)).padding(0.0, 0.0, 0.0, with(density) { bottom.toPx() }.toDouble()).build()), 450) }
     Box(modifier) { AndroidView({ view }, Modifier.fillMaxSize())

@@ -36,18 +36,32 @@ Alle Preise und Einträge auf den Bildern sind erfunden.
 - **Ausblenden:** Tankstellen, die nicht in Frage kommen, verschwinden aus Liste, Karte, Durchschnitt und Umkreis-Alarm
 - **Webseiten:** Seite der Marke oder eine selbst eingetragene Adresse
 - **Preisalarm:** Meldung, wenn ein Favorit oder die günstigste Tankstelle im Umkreis den Wunschpreis erreicht, mit Ruhezeit
-- **Sicherung:** automatisch in einen gewählten Ordner oder von Hand als Datei, auf Wunsch mit Fotos, immer ohne API-Key
+- **Sicherung:** automatisch in einen gewählten Ordner oder von Hand als Datei, auf Wunsch mit Fotos und mit einem Passwort verschlüsselt, immer ohne API-Key
 - **Sprachen:** Deutsch und Englisch
 
-Alarme im Hintergrund brauchen einen eigenen API-Key und eine eingeschaltete Hintergrundabfrage.
+Alarme im Hintergrund brauchen einen eigenen API-Key und die Einstellung „Preise im Hintergrund abfragen“.
 
 ## API-Key
 
 Die Preise liefert Tankerkönig. Einen kostenlosen Key gibt es unter [onboarding.tankerkoenig.de](https://onboarding.tankerkoenig.de). Er wird in der App eingetragen. Zum Ausprobieren gibt es einen Demo-Modus mit erfundenen Preisen.
 
+Auf dem Gerät liegt der Key verschlüsselt, der Schlüssel dafür steckt im Android Keystore. Funktioniert der auf einem Gerät nicht, weist die App darauf hin, dass der Key unverschlüsselt gespeichert ist. In Sicherungen ist er nie enthalten.
+
+## Verschlüsselte Sicherungen
+
+Das Passwort steht nirgends in der Sicherung und lässt sich nicht zurücksetzen: Wer es verliert, kann die Dateien auf einem anderen Gerät nicht mehr öffnen. Das Format (`.spritbak`) ist offen, damit sich die Daten auch ohne die App lesen lassen:
+
+| Teil | Inhalt |
+|---|---|
+| Kennung | `SPRITBAK` und ein Byte für die Version (1) |
+| Kopf | Länge (4 Byte, Big Endian) und JSON: Einstellungen für Argon2id, Salt, verschlossener Schlüssel, Namen der benötigten Fotos |
+| Inhalt | JSON oder, mit Fotos, ZIP, verschlüsselt mit AES-256-GCM in Abschnitten von 64 KiB (Tink, `AesGcmHkdfStreaming`), an Kennung und Kopf gebunden |
+
+Aus dem Passwort entsteht mit Argon2id (32 MiB, 3 Durchgänge) ein Schlüssel, der den zufälligen Schlüssel der Sicherungen verschließt. Lesbar bleiben Datum der Sicherung, Größe und Zahl der Fotos. Einzelheiten stehen in [`Seal.kt`](app/src/main/java/de/local/spritpreise/core/Seal.kt).
+
 ## Technik
 
-Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance. Läuft auf Handys und Tablets ab Android 8.0, auch ohne Google-Play-Dienste. Ab Android 12 richten sich die Farben nach dem Hintergrundbild.
+Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance, für die Verschlüsselung [Tink](https://github.com/tink-crypto/tink-java) (Apache 2.0) und [Bouncy Castle](https://www.bouncycastle.org) (MIT). Läuft auf Handys und Tablets ab Android 8.0, auch ohne Google-Play-Dienste. Ab Android 12 richten sich die Farben nach dem Hintergrundbild.
 
 Es gibt eine gemeinsame APK für alle Geräte mit ARM-Prozessor (`arm64-v8a` und `armeabi-v7a`), also praktisch alle Handys. Für den Emulator (`x86_64`) wird mit `-Pemulator` gebaut.
 

@@ -7,7 +7,7 @@ import kotlinx.serialization.json.*
 import java.net.*
 
 /** [message] ist direkt für die Anzeige gedacht. [wait] > 0: Abfragelimit, in so vielen ms wieder möglich. [unsent]: hat den Server nie erreicht. */
-class ApiException(message: String, val badKey: Boolean = false, val wait: Long = 0, val unsent: Boolean = false, /** HTTP-Fehler */ val code: Int = 0) : Exception(message)
+open class ApiException(message: String, val badKey: Boolean = false, val wait: Long = 0, val unsent: Boolean = false, /** HTTP-Fehler */ val code: Int = 0) : Exception(message)
 class PriceInfo(val open: Boolean, val e5: Int?, val e10: Int?, val diesel: Int?, /** geschlossen gemeldet: alte Preise behalten */ val keep: Boolean)
 class Found(val name: String, val detail: String, val lat: Double, val lng: Double)
 

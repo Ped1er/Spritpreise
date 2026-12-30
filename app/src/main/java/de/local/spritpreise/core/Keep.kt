@@ -15,11 +15,14 @@ object Keep {
     const val LEFT = 60_000L
 
     private val STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")
-    /** Manche Dateianbieter hängen bei gleichen Namen eine Zahl an */
-    private val NAME = Regex("""Spritpreise-Auto-(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-([0-9a-f]{8})(?: ?\(\d+\))?\.json""")
-    fun name(at: Long, id: String) = "Spritpreise-Auto-${Instant.ofEpochMilli(at).atZone(BERLIN).format(STAMP)}-$id.json"
+    /** „b“ kennzeichnet die zweite der beiden gleichen Stunden im Herbst. Bei verschlüsselten folgen Kennung des Schlüssels und des Passworts. Manche Dateianbieter hängen bei gleichen Namen eine Zahl an. */
+    private val NAME = Regex("""Spritpreise-Auto-(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(b?)-([0-9a-f]{8})(?:(?: ?\(\d+\))?\.json|-([0-9a-f]{8})-([0-9a-f]{4})(?: ?\(\d+\))?\.spritbak)""")
+    fun name(at: Long, id: String, lock: Lock? = null): String { val t = Instant.ofEpochMilli(at).atZone(BERLIN)
+        return "Spritpreise-Auto-${t.format(STAMP)}${if (t != t.withEarlierOffsetAtOverlap()) "b" else ""}-$id" + if (lock == null) ".json" else "-${lock.id}-${lock.tag}${Seal.END}" }
     /** Zeitpunkt und Kennung der Installation, null = keine automatische Sicherung */
-    fun parse(name: String): Pair<Long, String>? = NAME.matchEntire(name)?.destructured?.let { (t, id) -> runCatching { LocalDateTime.parse(t, STAMP).atZone(BERLIN).toInstant().toEpochMilli() to id }.getOrNull() }
+    fun parse(name: String): Pair<Long, String>? = NAME.matchEntire(name)?.destructured?.let { (t, b, id) -> runCatching { LocalDateTime.parse(t, STAMP).atZone(BERLIN).let { if (b.isEmpty()) it.withEarlierOffsetAtOverlap() else it.withLaterOffsetAtOverlap() }.toInstant().toEpochMilli() to id }.getOrNull() }
+    /** Kennung des Schlüssels und des Passworts, null = unverschlüsselt */
+    fun lock(name: String): Pair<String, String>? = NAME.matchEntire(name)?.destructured?.let { (_, _, _, key, tag) -> if (key.isEmpty()) null else key to tag }
 
     /** Wartezeit bis zur nächsten Sicherung; [since]: erste noch nicht gesicherte Änderung, [last]: vorige Sicherung, 0 = keine */
     fun wait(now: Long, since: Long, last: Long, every: Every, left: Boolean = false): Long {

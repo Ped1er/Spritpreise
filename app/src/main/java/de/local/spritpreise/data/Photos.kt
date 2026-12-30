@@ -52,6 +52,6 @@ class Photos(private val ctx: Context) {
         private val NAME = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.jpg")
         /** Namen kommen auch aus Sicherungen: nie ein Pfad */
         fun valid(name: String) = NAME.matches(name)
-        fun copy(s: InputStream, o: OutputStream, max: Long) { val b = ByteArray(65_536); var n = 0L; while (true) { val k = s.read(b); if (k < 0) break; n += k; if (n > max) throw IOException(tr(S.photo_big)); o.write(b, 0, k) } }
+        fun copy(s: InputStream, o: OutputStream, max: Long) { val b = ByteArray(65_536); var n = 0L; while (true) { val k = s.read(b); if (k < 0) break; n += k; if (n > max) throw Told(tr(S.photo_big)); o.write(b, 0, k) } }
     }
 }

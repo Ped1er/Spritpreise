@@ -91,7 +91,7 @@ internal fun lastMonths(l: List<Pair<YearMonth, Sums>>): List<Pair<YearMonth, Lo
             @Composable fun Small(s: String, strong: Boolean) = Text(s, color = if (strong) cs.onSurface else cs.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, style = t.labelMedium, autoSize = TextAutoSize.StepBased(8.sp, 12.sp, .5.sp))
             Small(if (c > 0) "${thousands(Math.round(c / 100.0).toInt())} €" else "–", i == l.lastIndex)
             Box(Modifier.padding(vertical = 4.dp).height(96.dp), Alignment.BottomCenter) { if (c > 0) Box(Modifier.width(28.dp).height((96f * c / most).dp.coerceAtLeast(4.dp)).clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)).background(if (i == l.lastIndex) cs.primary else cs.primary.copy(alpha = .4f))) }
-            Small(m.format(name).trimEnd('.'), i == l.lastIndex) } } } } }
+            Small(m.format(name).trimEnd('.').take(3), i == l.lastIndex) } } } } }
 }
 @Composable private fun Note(t: String) = Text(t, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 private fun details(s: Sums) = listOfNotNull(if (s.liters > 0) tr(S.liters_l, num(s.liters, 2)) else null, if (s.km > 0) tr(S.km_n, thousands(s.km)) else null, s.per100?.let { tr(S.per_100, num(it)) }).joinToString(" · ")
@@ -112,15 +112,15 @@ private fun details(s: Sums) = listOfNotNull(if (s.liters > 0) tr(S.liters_l, nu
 
 /** Export und Import des Tankbuchs, liefert die beiden Aktionen */
 @Composable private fun rememberCsv(core: Core, car: Vehicle, say: (String) -> Unit): Pair<() -> Unit, () -> Unit> { val ctx = LocalContext.current; val scope = rememberCoroutineScope(); var pending by rememberSaveable(car.id) { mutableStateOf<String?>(null) }; OnOpened { pending = null }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { u -> if (u != null) scope.launch { say(try { val t = Csv.export(car); withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(u, "wt")!!.use { it.write(t.toByteArray()) } }; tr(S.csv_saved) } catch (e: CancellationException) { throw e } catch (e: Exception) { tr(S.backup_failed, e.message ?: tr(S.err_unknown)) }) } }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { u -> if (u != null) core.scope.launch { say(try { val t = Csv.export(car); withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(u, "wt")!!.use { it.write(t.toByteArray()) } }; tr(S.csv_saved) } catch (e: CancellationException) { throw e } catch (e: Exception) { tr(S.backup_failed, e.why()) }) } }
     val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) pending = u.toString() }
     pending?.let { u -> ImportDialog(core, car, u, say) { pending = null } }
     val file = "${tr(S.book)}-${car.name.replace(Regex("[^\\p{L}\\p{N}]+"), "-").trim('-')}-${LocalDate.now(BERLIN)}.csv"
-    return Pair({ save.launch(file) }, { load.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream")) }) }
+    return Pair({ save.go(ctx, file) }, { load.go(ctx, arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream")) }) }
 
 /** Zeigt vor dem Import, was sich ändern würde */
 @Composable private fun ImportDialog(core: Core, car: Vehicle, uri: String, say: (String) -> Unit, onClose: () -> Unit) { val ctx = LocalContext.current; var text by remember { mutableStateOf<String?>(null) }; var err by remember { mutableStateOf<String?>(null) }; var twins by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(uri) { try { text = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(Uri.parse(uri))!!.use { s -> s.bytes(1_000_000) } }?.let(Csv::decode); if (text == null) err = tr(S.csv_big) } catch (e: CancellationException) { throw e } catch (e: Exception) { err = tr(S.file_failed, e.message ?: tr(S.err_unknown)) } }
+    LaunchedEffect(uri) { try { text = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(Uri.parse(uri))!!.use { s -> s.bytes(1_000_000) } }?.let(Csv::decode); if (text == null) err = tr(S.csv_big) } catch (e: CancellationException) { throw e } catch (e: Exception) { err = tr(S.file_failed, e.why()) } }
     val all by produceState<Any?>(null, text, car, twins) { value = text?.let { t -> withContext(Dispatchers.Default) { Csv.read(t, car, twins) ?: false } } }; val r = all as? Csv.Import; val fail = err ?: if (all == false) tr(S.csv_unknown) else null
     AlertDialog(onClose, { if (r != null && r.new > 0) Button({ core.changeVehicle(car.id) { r.vehicle }; say(tr(S.csv_done, r.new)); onClose() }, colors = buttonColors()) { Text(tr(S.csv_do, r.new)) } }, dismissButton = { TextButton(onClose) { Text(tr(if (r == null || r.new > 0) S.cancel else S.done)) } }, title = { Text(tr(S.csv_to, car.name)) }, text = { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
         if (fail != null) Text(fail, color = MaterialTheme.colorScheme.error) else if (r == null) LoadingIndicator(Modifier.align(Alignment.CenterHorizontally)) else {

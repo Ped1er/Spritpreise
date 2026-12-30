@@ -76,7 +76,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             // Anfahrt vom eigenen Standort zu einem anderen Ort: Den Standort bestimmt sonst niemand neu
             val scope = rememberCoroutineScope(); val locate = nav.tab == 0 && set.sort == Sort.TOTAL && !place.gps && from?.gps == true
             androidx.lifecycle.compose.LifecycleStartEffect(place.id, locate, cache?.at) { val job = if (locate) scope.launch { try { core.relocate() } catch (_: ApiException) {} } else null; onStopOrDispose { job?.cancel() } }
-            val all = remember(cache, d.hours, d.hidden, core.official.size, now, from) { cache?.stations.orEmpty().filter { !d.hides(it.id) }.map { Entry(it, distanceKm(place.lat, place.lng, it.lat, it.lng), openInfo(it, d.hours[it.id], core.official[it.id], clockNow, now).open, from?.let { o -> distanceKm(o.lat, o.lng, it.lat, it.lng) }) } }
+            val all = remember(cache, d.hours, d.hidden, core.official.toMap(), now, from) { cache?.stations.orEmpty().filter { !d.hides(it.id) }.map { Entry(it, distanceKm(place.lat, place.lng, it.lat, it.lng), openInfo(it, d.hours[it.id], core.official[it.id], clockNow, now).open, from?.let { o -> distanceKm(o.lat, o.lng, it.lat, it.lng) }) } }
             val list = remember(all, set) { arrange(all, set) }
             // Eine Auswahl, die in der Liste nicht mehr vorkommt (anderer Ort, Filter, Kraftstoff), aufheben
             LaunchedEffect(list, nav.selected) { if (nav.selected != null && list.none { it.s.id == nav.selected }) nav.selected = null }
@@ -117,7 +117,8 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                     }
                 }
             }
-            if (options) OptionsSheet(core, place, all) { options = false }
+            // Je Ort ein eigenes Blatt, sonst ginge beim Öffnen eines anderen Orts der Umkreis auf diesen über
+            if (options) key(place.id) { OptionsSheet(core, place, all) { options = false } }
             if (alarm) AlarmDialog(core, core.data.placeAlarms[place.id], set.fuel, tr(S.alarm_for, place.name), tr(S.cheapest_low), { f -> all.filter { it.open }.mapNotNull { it.s.price(f) }.minOrNull() }, tr(S.alarm_area, place.radius) + if (place.gps) tr(S.alarm_gps) else "", { alarm = false }) { core.setPlaceAlarm(place.id, it) }
             if (ask) OriginSheet(core) { ask = false }
         }
@@ -132,7 +133,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     LaunchedEffect(Unit) { delay(8000); core.mapOk() }
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) { onStopOrDispose { core.mapOk() } }
     val c = rememberCoroutineScope()
-    StationMap(list, prices, core.fuel, nav.selected, nav.focus, place, top, bottom, modifier, { c.launch { delay(3000); core.mapOk() } }) { id -> nav.selected = id; if (id != null) { nav.jump++; onPick() } }
+    StationMap(nav.view, list, prices, core.fuel, nav.selected, nav.focus, place, top, bottom, modifier, { c.launch { delay(3000); core.mapOk() } }) { id -> nav.selected = id; if (id != null) { nav.jump++; onPick() } }
 }
 
 @Composable private fun PlaceTabs(places: List<Place>, selected: String?, onSelect: (String) -> Unit, /** Seitenrand */ edge: Dp, onManage: () -> Unit) {
@@ -182,14 +183,14 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
         FlowRow(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { val cs = MaterialTheme.colorScheme
             if (core.demo && cache != null) Pill(tr(S.demo_prices), cs.errorContainer, cs.onErrorContainer)
             Status(load, cache?.at, now, average(prices), if (cache == null) null else (if (list.size == 1) tr(S.stations_1) else tr(S.stations_n, list.size)) + if (list.size < all.size) tr(S.of_n, all.size) else "") }
-        if (set.sort == Sort.TOTAL) core.origin(place)?.let { Text(tr(S.trip_from, it.label), Modifier.clip(CircleShape).clickable(onClickLabel = tr(S.origin_choose), onClick = onOrigin).padding(horizontal = 8.dp).padding(bottom = 8.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (set.sort == Sort.TOTAL) core.origin(place)?.let { Row(Modifier.clip(CircleShape).clickable(onClickLabel = tr(S.origin_choose), onClick = onOrigin).padding(horizontal = 8.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text(tr(S.trip_from, it.label), Modifier.weight(1f, false), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis); Ic(R.ic_edit, null, Modifier.padding(start = 6.dp).size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant) } }
     }
     Column(modifier.then(if (low && tabs != null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier).padding(horizontal = 12.dp)) {
         if (!low) { tabs?.invoke(); head() }
         LazyColumn(Modifier.weight(1f), ls, PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             item("kopf") { Column { if (low) { tabs?.invoke(); head() }; if (place.id in core.data.placeAlarms) MuteCard(Modifier.padding(bottom = 8.dp)); LoadCard(load, nav, { core.dismiss(place.id) }, (core::force).takeIf { !set.strict }) { core.refresh() }
                 if (cache == null && !set.auto && load == Load()) Hint(tr(S.hint_manual))
-                if (cache != null && list.isEmpty()) Hint(if (all.isEmpty() && cache.stations.isNotEmpty()) tr(S.none_hidden) else if (all.isEmpty()) tr(S.none_near, place.radius) + (if (place.radius < 25) tr(S.none_near_more, place.radius) else "") else if (set.onlyOpen || set.brands.isNotEmpty()) tr(S.none_filter) else tr(S.none_fuel, set.fuel.label)) }
+                if (cache != null && list.isEmpty()) Hint(if (all.isEmpty() && cache.stations.isNotEmpty()) tr(S.none_hidden) else if (all.isEmpty()) tr(S.none_near, place.radius) + (if (place.radius < 25) tr(S.none_near_more, tr(S.filter)) else "") else if (set.onlyOpen || set.brands.isNotEmpty()) tr(S.none_filter) else tr(S.none_fuel, set.fuel.label)) }
                 if (cache == null && load.busy) Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) { ContainedLoadingIndicator() } }
             items(list.size, { list[it].s.id }) { i -> val e = list[i]; StationRow(core, e, i, list.size, e.s.id == nav.selected, best, if (e.open) level(e.s.price(set.fuel), prices) else null, average(prices).takeIf { prices.size > 1 }, now, Modifier.animateItem(), if (showOnMap != null) tr(S.on_map) else tr(S.more_prices), { nav.detail = e.s.id }) {
                 if (showOnMap != null) { nav.selected = e.s.id; nav.focus++; nav.jump++; showOnMap() } else nav.selected = e.s.id.takeIf { it != nav.selected } } }
@@ -215,10 +216,10 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 /** Fehler oder überschrittenes Abfragelimit, lässt sich schließen */
 @Composable fun LoadCard(load: Load, nav: Nav, onClose: () -> Unit, /** null: strenges Limit, kein Übergehen */ force: (() -> Unit)?, retry: () -> Unit) {
     if (load.error != null) NoticeCard(load.error, R.ic_cloud_off, onClose) { if (load.badKey) TextButton({ nav.tab = 2; nav.detail = null; nav.keyEdit = true }) { Text(tr(S.key_change)) } else TextButton(retry) { Text(tr(S.retry)) } }
-    else if (load.card && load.waitUntil > 0) { var ask by remember { mutableStateOf(false) }; OnOpened { ask = false }
+    else if (load.card && load.waitUntil > 0) { var ask by rememberSaveable { mutableStateOf(false) }; OnOpened { ask = false }
         NoticeCard(tr(S.limit_card, seconds(load.waitUntil)), R.ic_schedule, onClose, tr(S.limit_spoken)) { if (force != null) TextButton({ ask = true }) { Text(tr(S.load_anyway)) } }
         if (ask && force != null) AlertDialog({ ask = false }, { TextButton({ ask = false; force() }) { Text(tr(S.load_anyway)) } }, dismissButton = { TextButton({ ask = false }) { Text(tr(S.wait)) } }, icon = { Ic(R.ic_warning) }, title = { Text(tr(S.limit_skip)) },
-            text = { Text(tr(S.limit_text)) }) }
+            text = { Roll { Text(tr(S.limit_text)) } }) }
 }
 @Composable private fun NoticeCard(t: String, icon: Int, onClose: () -> Unit, /** ohne Countdown, sonst läse TalkBack jede Sekunde vor */ spoken: String = t, action: @Composable () -> Unit = {}) = Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.errorContainer) {
     Row(Modifier.padding(16.dp, 8.dp, 4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) { Ic(icon); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(t, Modifier.padding(top = 8.dp).clearAndSetSemantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium); Box(Modifier.offset(x = (-12).dp)) { action() } }; IconButton(onClose, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_close, tr(S.notice_close)) } } }
@@ -273,9 +274,9 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 }
 
 @Composable private fun OptionsSheet(core: Core, place: Place, all: List<Entry>, onClose: () -> Unit) = ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(true)) {
-    val set = core.view; var r by remember(place.id) { mutableFloatStateOf(place.radius.toFloat()) }
+    val set = core.view; var r by rememberSaveable { mutableFloatStateOf(place.radius.toFloat()) }
     // Erst beim Schließen übernehmen, damit nicht jeder Zwischenwert eine Abfrage auslöst
-    val current by rememberUpdatedState(place); DisposableEffect(Unit) { onDispose { if (r.roundToInt() != current.radius) core.changePlace(current.copy(radius = r.roundToInt())) } }
+    OnGone { if (r.roundToInt() != place.radius) core.data.places.firstOrNull { it.id == place.id }?.let { core.changePlace(it.copy(radius = r.roundToInt())) } }
     val from = core.origin(place); var ask by rememberSaveable { mutableStateOf(false) }; if (ask) OriginSheet(core) { ask = false }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
         Text(tr(S.options), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.headlineSmallEmphasized)
@@ -293,19 +294,20 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 @Composable private fun OriginSheet(core: Core, onClose: () -> Unit) { val scope = rememberCoroutineScope(); val high = MaterialTheme.colorScheme.surfaceContainerHigh
     var q by rememberSaveable { mutableStateOf("") }; var hits by remember { mutableStateOf<List<Found>>(emptyList()) }; var info by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
     fun use(name: String, lat: Double, lng: Double) { core.settings { it.copy(sort = Sort.TOTAL, origin = Origin(name, lat, lng)) }; onClose() }
-    fun gps() { busy = true; info = tr(S.locating); scope.launch { try { val (a, b) = core.locate(); core.settings { it.copy(sort = Sort.TOTAL, origin = Origin("", a, b, true)) }; onClose() } catch (e: ApiException) { info = e.message } finally { busy = false } } }
+    fun gps() = core.fix()
+    OnGone { core.fix.stop(); core.fixed = null }; LaunchedEffect(core.fixed) { core.fixed?.let { (a, b) -> core.fixed = null; core.settings { it.copy(sort = Sort.TOTAL, origin = Origin("", a, b, true)) }; onClose() } }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (it.values.any { v -> v }) gps() else info = tr(S.origin_denied) }
     var typed by remember { mutableStateOf(false) } // eine Meldung zum Standort bleibt beim Öffnen stehen
     LaunchedEffect(q) { hits = emptyList(); if (typed) info = null; val t = q.trim(); if (t.length < 3) return@LaunchedEffect; typed = true; delay(500); busy = true
         try { hits = Api.search(t); if (hits.isEmpty()) info = tr(S.search_none) } catch (e: ApiException) { info = e.message } finally { busy = false } }
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Text(tr(S.origin_choose), Modifier.padding(start = 8.dp, bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized)
-        SearchField(q, busy) { q = it }
-        info?.let { Text(it, Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp).semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.onSurfaceVariant) }
+        SearchField(q, busy || core.fix.busy) { q = it; core.fix.err = null }
+        (if (core.fix.busy) tr(S.locating) else core.fix.err ?: info)?.let { Text(it, Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp).semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.onSurfaceVariant) }
         LazyColumn(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (q.trim().length >= 3) items(hits.size) { i -> val h = hits[i]; Segment(i, hits.size, onClick = { use(h.name, h.lat, h.lng) }, color = high) { Text(h.name, style = MaterialTheme.typography.titleMedium); if (h.detail.isNotEmpty()) Text(h.detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) } }
             else {
-                item { Segment(0, 1, Modifier.padding(bottom = 12.dp), { if (busy) Unit else if (core.mayLocate()) gps() else ask.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) }, MaterialTheme.colorScheme.primaryContainer) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_my_location); Spacer(Modifier.width(16.dp)); Column { Text(tr(S.gps_use), style = MaterialTheme.typography.titleMedium); Text(tr(S.gps_use_text), style = MaterialTheme.typography.bodySmall) } } } }
+                item { Segment(0, 1, Modifier.padding(bottom = 12.dp), { if (busy || core.fix.busy) Unit else if (core.mayLocate()) gps() else ask.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) }, MaterialTheme.colorScheme.primaryContainer) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_my_location); Spacer(Modifier.width(16.dp)); Column { Text(tr(S.gps_use), style = MaterialTheme.typography.titleMedium); Text(tr(S.gps_use_text), style = MaterialTheme.typography.bodySmall) } } } }
                 val l = core.data.places.filter { !it.gps }
                 items(l.size, { l[it].id }) { i -> val p = l[i]; Segment(i, l.size, onClick = { use(p.name, p.lat, p.lng) }, color = high) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_location_on); Spacer(Modifier.width(16.dp)); Text(p.name) } } }
                 item { Text(tr(S.origin_privacy), Modifier.padding(16.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
@@ -322,19 +324,20 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     var q by rememberSaveable { mutableStateOf("") }; var hits by remember { mutableStateOf<List<Found>>(emptyList()) }; var info by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; var rename by rememberSaveable { mutableStateOf<String?>(null) }; var remove by rememberSaveable { mutableStateOf<String?>(null) }
     fun close(id: String) { focus.clearFocus(); scope.launch { state.hide(); onClose() }; core.want(id) }
     fun gps() { val p = core.data.places.firstOrNull { it.gps }; if (p != null) { core.update { it.copy(selected = p.id) }; close(p.id); return }
-        busy = true; info = tr(S.locating); scope.launch { try { val (a, b) = core.locate(); close(core.addPlace(tr(S.my_location), a, b, 5, true).id) } catch (e: ApiException) { info = e.message } finally { busy = false } } }
+        core.fix() }
+    OnGone { core.fix.stop(); core.fixed = null }; LaunchedEffect(core.fixed) { core.fixed?.let { (a, b) -> core.fixed = null; close(core.addPlace(tr(S.my_location), a, b, 5, true).id) } }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (it.values.any { v -> v }) gps() else info = tr(S.gps_without) }
     LaunchedEffect(q) { hits = emptyList(); info = null; val t = q.trim(); busy = false; if (t.length < 3) return@LaunchedEffect; delay(500); busy = true
         try { hits = Api.search(t); if (hits.isEmpty()) info = tr(S.search_none) } catch (e: ApiException) { info = e.message }; busy = false }
     ModalBottomSheet(onClose, sheetState = state) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Text(tr(S.places), Modifier.padding(start = 8.dp, bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized)
-            SearchField(q, busy) { q = it }
-            info?.let { Text(it, Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp).semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.onSurfaceVariant) }
+            SearchField(q, busy || core.fix.busy) { q = it; core.fix.err = null }
+            (if (core.fix.busy) tr(S.locating) else core.fix.err ?: info)?.let { Text(it, Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp).semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.onSurfaceVariant) }
             LazyColumn(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (q.trim().length >= 3) items(hits.size) { i -> val h = hits[i]; Segment(i, hits.size, onClick = { close(core.addPlace(h.name, h.lat, h.lng, 5).id) }, color = MaterialTheme.colorScheme.surfaceContainerHigh) { Text(h.name, style = MaterialTheme.typography.titleMedium); if (h.detail.isNotEmpty()) Text(h.detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) } }
                 else {
-                    if (core.data.places.none { it.gps } || !core.mayLocate()) item { Segment(0, 1, Modifier.padding(bottom = 12.dp), { if (busy) Unit else if (core.mayLocate()) gps() else ask.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) }, MaterialTheme.colorScheme.primaryContainer) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_my_location); Spacer(Modifier.width(16.dp)); Column { Text(tr(S.gps_use), style = MaterialTheme.typography.titleMedium); Text(tr(S.gps_use_text), style = MaterialTheme.typography.bodySmall) } } } }
+                    if (core.data.places.none { it.gps } || !core.mayLocate()) item { Segment(0, 1, Modifier.padding(bottom = 12.dp), { if (busy || core.fix.busy) Unit else if (core.mayLocate()) gps() else ask.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) }, MaterialTheme.colorScheme.primaryContainer) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_my_location); Spacer(Modifier.width(16.dp)); Column { Text(tr(S.gps_use), style = MaterialTheme.typography.titleMedium); Text(tr(S.gps_use_text), style = MaterialTheme.typography.bodySmall) } } } }
                     val l = core.data.places
                     items(l.size, { l[it].id }) { i -> val p = l[i]; var menu by remember { mutableStateOf(false) }
                         Segment(i, l.size, Modifier.animateItem(), { core.update { it.copy(selected = p.id) }; close(p.id) }, MaterialTheme.colorScheme.surfaceContainerHigh) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(if (p.gps) R.ic_my_location else R.ic_location_on); Spacer(Modifier.width(16.dp)); Column(Modifier.weight(1f)) { Text(p.name); Text(tr(S.radius_of, p.radius), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -346,8 +349,8 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             }
         }
     }
-    core.data.places.firstOrNull { it.id == remove }?.let { p -> AlertDialog({ remove = null }, { TextButton({ core.removePlace(p.id); remove = null }) { Text(tr(S.remove)) } }, dismissButton = { TextButton({ remove = null }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.remove_q, p.name)) }, text = { Text(tr(S.remove_text) + if (p.id in core.data.placeAlarms) tr(S.remove_alarm) else "") }) }
-    core.data.places.firstOrNull { it.id == rename }?.let { p -> var n by rememberSaveable(p.id) { mutableStateOf(p.name) }; AlertDialog({ rename = null }, { TextButton({ core.update { d -> d.copy(places = d.places.map { if (it.id == p.id) it.copy(name = n.trim()) else it }) }; rename = null }, enabled = n.isNotBlank()) { Text(tr(S.save)) } }, dismissButton = { TextButton({ rename = null }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.place_rename)) }, text = { OutlinedTextField(n, { n = it.take(40) }, singleLine = true, label = { Text(tr(S.name)) }) }) }
+    core.data.places.firstOrNull { it.id == remove }?.let { p -> AlertDialog({ remove = null }, { TextButton({ core.removePlace(p.id); remove = null }) { Text(tr(S.remove)) } }, dismissButton = { TextButton({ remove = null }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.remove_q, p.name)) }, text = { Roll { Text(tr(S.remove_text) + if (p.id in core.data.placeAlarms) tr(S.remove_alarm) else "") } }) }
+    core.data.places.firstOrNull { it.id == rename }?.let { p -> var n by rememberSaveable(p.id) { mutableStateOf(p.name) }; AlertDialog({ rename = null }, { TextButton({ core.update { d -> d.copy(places = d.places.map { if (it.id == p.id) it.copy(name = n.trim()) else it }) }; rename = null }, enabled = n.isNotBlank()) { Text(tr(S.save)) } }, dismissButton = { TextButton({ rename = null }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.place_rename)) }, text = { Roll { OutlinedTextField(n, { n = it.take(40) }, singleLine = true, label = { Text(tr(S.name)) }) } }) }
 }
 
 /** Einrichtung eines Widgets: Kraftstoff und, bei [places], der Ort */

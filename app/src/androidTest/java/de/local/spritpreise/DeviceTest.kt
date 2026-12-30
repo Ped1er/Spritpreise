@@ -18,6 +18,27 @@ class DeviceTest {
     private val clock get() = android.os.SystemClock.elapsedRealtime()
     /** Limit leeren und mit [n] Anfragen belegen, die [ago] ms her sind */
     private fun gate(n: Int, ago: Long = 0) { Api.gate = RateGate(List(n) { clock - ago }).apply { strict = ctx.core.data.settings.strict } }
+    /** Rückkehr zu einem Reiter lädt nichts neu, solange die Preise noch gelten; ohne Netz, das Limit ist belegt */
+    @Test fun reiter() = runBlocking(Dispatchers.Main) { val core = ctx.core; core.update { AppData() }; core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(auto = true) }; gate(3); core.foreground(true)
+        try { fun s(at: Long) = Station("474e5046-deaf-4f9b-9a32-9797b778f047", "Test", "Test", lat = 52.5, lng = 13.4, e10 = 1700, isOpen = true, at = at)
+            val now = System.currentTimeMillis(); val p = core.addPlace("Test", 52.5, 13.4, 5); core.caches[p.id] = PlaceCache(now, p.lat, p.lng, p.radius, listOf(s(now))); core.update { it.copy(favs = listOf(s(now))) }
+            fun quiet(id: String) = core.loads[id] == null
+            // Scheitert eine Prüfung sofort (Standort aus), darf sie nicht als laufend hängen bleiben, auch nicht beim zweiten Mal
+            val c = Core.Check(); repeat(2) { n -> c.run(core.scope) { c.err = "$n" }; assertFalse(c.busy); assertEquals("$n", c.err) }; c.run(core.scope) { delay(50) }; assertTrue(c.busy); delay(200); assertFalse(c.busy)
+            repeat(3) { core.show(false); assertTrue(quiet(p.id)); core.show(true); assertTrue(quiet(Core.FAVS)) }
+            // Aktualisieren getippt, vor Ablauf der Minute gewechselt: Der alte Wunsch darf nicht bei jeder Rückkehr wieder aufleben
+            core.show(false); core.refresh(); assertTrue(core.loads[p.id]!!.card); core.show(false); assertTrue(core.loads[p.id]!!.card) // nur kurz verdeckt: wartet weiter
+            repeat(3) { core.show(true); assertTrue(quiet(Core.FAVS)); core.show(false); assertTrue(quiet(p.id)) }
+            core.show(true); core.refresh(); assertTrue(core.loads[Core.FAVS]!!.card); repeat(3) { core.show(false); assertTrue(quiet(p.id)); core.show(true); assertTrue(quiet(Core.FAVS)) }
+            // Geänderter Umkreis: Hier fehlen Preise, daher weiter laden, aber ohne erneute Karte
+            core.show(false); core.changePlace(p.copy(radius = 9)); assertTrue(core.loads[p.id]!!.card); core.show(true); core.show(false); core.loads[p.id]!!.let { assertTrue(it.waitUntil > 0 && !it.card) }
+            // App beim Warten verlassen: Später lädt nichts, was der Nutzer nicht mehr verlangt hat
+            core.settings { it.copy(auto = false) }; core.foreground(false); delay(100); core.foreground(true); core.changePlace(p); core.caches[p.id] = PlaceCache(now, p.lat, p.lng, p.radius, listOf(s(now))); core.show(false)
+            core.refresh(); assertNotNull(core.loads[p.id]); core.foreground(false); delay(500); core.foreground(true); core.show(false); assertTrue(quiet(p.id))
+            // Automatik beim Warten ausgeschaltet
+            core.settings { it.copy(auto = true) }; core.caches[p.id] = PlaceCache(now - HOUR, p.lat, p.lng, p.radius, listOf(s(now - HOUR))); core.foreground(false); core.foreground(true); core.show(false); assertFalse(quiet(p.id)); core.settings { it.copy(auto = false) }; delay(500); assertTrue(quiet(p.id))
+        } finally { core.foreground(false); core.changeKey(""); core.update { AppData() } } }
+
     /** Eine Tankstelle wird nur bei genauem Standort automatisch erkannt. Mit künstlichen Positionen, ohne Netz */
     @Test fun standort() = runBlocking(Dispatchers.Main) {
         suspend fun shell(c: String) = withContext(Dispatchers.IO) { auto.executeShellCommand(c).let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { s -> s.readBytes() } } }
@@ -130,7 +151,7 @@ class DeviceTest {
         val full = core.backup(); core.unhide(id); core.removeVehicle(second); core.removeVehicle(car.id); assertFalse(core.data.settings.vehicles); assertEquals(6.5, core.view.consumption, .001)
         core.restore(full); assertEquals(second, core.data.car!!.id); assertEquals(5.0, core.data.per100, .001); assertTrue(core.data.hides(id))
         assertTrue(bad(full.replace("\"km\":1500", "\"km\":900"))); assertTrue(bad(full.replace(second, "x"))); assertTrue(bad(full.replace("\"start\":0", "\"start\":7")))
-        // Sicherung aus 1.5 ohne die neuen Felder, danach mit Startpunkt und Start-Tab „Fahrzeug“
+        // Sicherung aus 1.5 ohne die neuen Felder, danach mit Startpunkt und Start-Tab „Tankbuch“
         val old = full.replace(Regex(""","(cost|gap|carTab|origin)":(null|true|false|\d+)"""), ""); assertTrue(listOf("cost", "gap", "carTab", "origin").none { "\"$it\"" in old }); core.restore(old); assertEquals(5.0, core.data.per100, .001); assertTrue(core.data.carTab)
         core.settings { it.copy(start = 3, sort = Sort.TOTAL, origin = Origin("Zuhause", 52.5, 13.4)) }; val new = core.backup(); core.update { AppData() }; core.restore(new); assertEquals(3, core.data.home); assertEquals("Zuhause", core.origin(null)!!.label); assertEquals(Sort.TOTAL, core.view.sort)
         assertTrue(bad(new.replace("\"lat\":52.5,\"lng\":13.4,\"gps\"", "\"lat\":152.5,\"lng\":13.4,\"gps\"")))
@@ -161,7 +182,7 @@ class DeviceTest {
 
             core.useVehicles(true); val car = core.data.car!!.id; core.changeVehicle(car) { it.copy(fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0, 4500, note = "Öl", photo = photo), Fill(3, 2000, 25.0, 4500, photo = page))) }; val want = core.data.car!!.fills
             // Von Hand: ohne Fotos bleibt der Verweis, mit Fotos kommen sie zurück
-            val json = java.io.File(dir, "s.json"); val zip = java.io.File(dir, "s.zip"); core.backups.export(android.net.Uri.fromFile(json), false); core.backups.export(android.net.Uri.fromFile(zip), true); assertEquals(setOf("sicherung.json", "belege/$photo", "belege/$page"), java.util.zip.ZipFile(zip).use { z -> z.entries().asSequence().map { it.name }.toSet() }); listOf(json.readText(), String(zip.readBytes(), Charsets.ISO_8859_1)).forEach { assertFalse("444444444444" in it) }
+            val json = java.io.File(dir, "s.json"); val zip = java.io.File(dir, "s.zip"); core.backups.export(android.net.Uri.fromFile(json), false, false); core.backups.export(android.net.Uri.fromFile(zip), true, false); assertEquals(setOf("sicherung.json", "belege/$photo", "belege/$page"), java.util.zip.ZipFile(zip).use { z -> z.entries().asSequence().map { it.name }.toSet() }); listOf(json.readText(), String(zip.readBytes(), Charsets.ISO_8859_1)).forEach { assertFalse("444444444444" in it) }
             val bytes = core.photos.file(photo).readBytes(); core.photos.file(photo).delete(); core.photos.file(page).delete(); core.update { AppData() }
             core.backups.import(android.net.Uri.fromFile(json)); assertEquals(want, core.data.car!!.fills); assertFalse(core.photos.has(photo))
             core.update { AppData() }; core.backups.import(android.net.Uri.fromFile(zip)); assertEquals(want, core.data.car!!.fills); assertArrayEquals(bytes, core.photos.file(photo).readBytes()); assertTrue(core.photos.has(page)); assertFalse(java.io.File(ctx.cacheDir, "einlesen").exists())
@@ -181,9 +202,11 @@ class DeviceTest {
         val raw = java.io.File(ctx.cacheDir, "t.jpg"); android.graphics.Bitmap.createBitmap(50, 80, android.graphics.Bitmap.Config.ARGB_8888).let { b -> raw.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) } }; val photo = core.photos.add(android.net.Uri.fromFile(raw))
         fun work() = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork("sicherung").get().filter { !it.state.isFinished }
         try { val uri = TestFolder.uri(ctx); core.changeVehicle(car) { it.copy(fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0, 4500, photo = photo))) }
-            assertTrue("${auto.error}", auto.use(uri)); assertTrue(core.data.settings.backup); assertEquals(1, files().size); assertTrue(java.io.File(belege, photo).readBytes().contentEquals(core.photos.file(photo).readBytes())); val first = java.io.File(box, files()[0]).readText(); assertFalse("444444444444" in first)
+            auto.encrypt(false); assertTrue("${auto.error}", auto.use(uri)); assertTrue(core.data.settings.backup); assertEquals(1, files().size); assertTrue(java.io.File(belege, photo).readBytes().contentEquals(core.photos.file(photo).readBytes())); val first = java.io.File(box, files()[0]).readText(); assertFalse("444444444444" in first)
             // Ohne Änderung, bei neuen Preisen oder anderer Auswahl geschieht nichts
             auto.run(true); core.update { it.copy(vehicle = car) }; auto.run(); assertEquals(1, files().size)
+            // Ordner geleert und derselbe neu gewählt, ohne Änderung der Daten: Stand und Foto müssen wieder da sein
+            files().forEach { java.io.File(box, it).delete() }; belege.deleteRecursively(); delay(1100); assertTrue(auto.use(uri)); assertEquals(1, files().size); assertTrue(java.io.File(belege, photo).exists()); assertTrue(auto.use(uri)); assertEquals(1, files().size)
             // Viele schnelle Änderungen ergeben einen einzigen Auftrag und eine einzige Sicherung
             core.settings { it.copy(backupEvery = Every.CHANGE, backupKeep = 3) }; repeat(10) { n -> core.changeVehicle(car) { it.copy(name = "Auto $n") } }; delay(500); withContext(Dispatchers.IO) { work() }.let { l -> assertEquals(1, l.size); assertTrue("${l[0].initialDelayMillis}", l[0].initialDelayMillis in 4 * 60_000L..5 * 60_000L) }
             core.foreground(true); core.foreground(false); delay(500); withContext(Dispatchers.IO) { work() }.let { l -> assertEquals(1, l.size); assertTrue(l[0].initialDelayMillis <= 60_000) }
@@ -213,8 +236,66 @@ class DeviceTest {
             // Niemand braucht das Foto mehr: weg
             core.changeVehicle(car) { v -> v.copy(fills = v.fills.map { it.copy(photo = null) }) }; core.settings { it.copy(backupKeep = 1) }; java.io.File(box, other).delete(); java.io.File(belege, photo).setLastModified(System.currentTimeMillis() - 2 * DAY); delay(1100); assertTrue(auto.run()); assertFalse(java.io.File(belege, photo).exists())
             // Fehler beim Schreiben: Meldung, vorhandene Stände bleiben, danach geht es weiter
-            val good = files(); TestFolder.trouble = true; core.changeVehicle(car) { it.copy(name = "B") }; delay(1100); assertFalse(auto.run()); assertNotNull(auto.error); assertEquals(good, files()); TestFolder.trouble = false; assertTrue(auto.run()); assertNull(auto.error)
+            val good = files(); TestFolder.trouble = true; core.changeVehicle(car) { it.copy(name = "B") }; delay(1100); assertFalse(auto.run()); assertTrue("${auto.error}", auto.error!!.startsWith("@")) /* übersteht einen Sprachwechsel */; assertFalse(de.local.spritpreise.data.reasonOf(auto.error!!).contains("@")); assertEquals(good, files()); TestFolder.trouble = false; assertTrue(auto.run()); assertNull(auto.error)
             // Leere Daten überschreiben nichts, Ausschalten beendet den Auftrag
             val now = files(); core.update { d -> AppData(settings = d.settings) }; assertTrue(auto.run()); assertEquals(now, files()); core.settings { it.copy(backup = false) }; delay(500); assertEquals(0, withContext(Dispatchers.IO) { work() }.size)
         } finally { TestFolder.trouble = false; TestFolder.slow = 0; core.broken(false); core.update { AppData() }; raw.delete(); box.deleteRecursively(); core.changeKey("") } }
+
+    /** Verschlüsselte Sicherungen: umstellen, neues Passwort, Neuinstallation, verlorener Schlüssel, Abbruch und Sicherung von Hand */
+    @Test fun verschluesselung() = runBlocking(Dispatchers.Main) { val core = ctx.core; val first = core.backups; val box = TestFolder.box(ctx).apply { deleteRecursively(); mkdirs() }; val belege = java.io.File(box, "Spritpreise-Belege"); val prefs = ctx.getSharedPreferences("sicherung", 0)
+        fun files() = box.listFiles()!!.filter { it.isFile }.map { it.name }.sorted()
+        fun head(n: String) = java.io.File(box, n).inputStream().use(Seal::head)
+        fun pictures() = belege.list().orEmpty().sorted()
+        core.update { AppData() }; core.changeKey("00000000-1111-2222-3333-444444444444"); assertFalse("444444444444" in java.io.File(ctx.dataDir, "shared_prefs/zugang.xml").let { delay(300); it.readText() })
+        core.useVehicles(true); val car = core.data.car!!.id; val raw = java.io.File(ctx.cacheDir, "t.jpg"); android.graphics.Bitmap.createBitmap(500, 800, android.graphics.Bitmap.Config.ARGB_8888).let { b -> raw.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) } }; val photo = core.photos.add(android.net.Uri.fromFile(raw)); val picture = core.photos.file(photo).readBytes()
+        val hand = java.io.File(ctx.cacheDir, "hand${Seal.END}"); val old = "erstes Passwort 1"; val pw = "zweites Passwort 2"
+        try { TestFolder.trouble = false; TestFolder.slow = 0; val uri = TestFolder.uri(ctx); core.changeVehicle(car) { it.copy(name = "Geheimwagen", fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0, 4500, photo = photo))) }
+            core.settings { it.copy(backupKeep = 99) }; prefs.edit().clear().commit(); val auto = Backups(ctx, core); assertFalse(auto.sealed)
+            // Ohne Entscheidung wird nichts geschrieben, schon gar nicht unverschlüsselt
+            assertTrue(auto.use(uri)); assertTrue(auto.window == Ask.SET && auto.undecided); assertTrue(Backups(ctx, core).undecided) /* auch nach einem Neustart */; assertFalse(auto.run()); assertEquals(emptyList<String>(), files())
+            auto.encrypt(false).join(); delay(1100); core.changeVehicle(car) { it.copy(liters = 41) }; assertTrue(auto.run()); assertEquals(2, files().count { it.endsWith(".json") }); assertEquals(listOf(photo), pictures())
+            val times = auto.states().map { it.at }; val foreign = Keep.name(times[0] - DAY, "ffffffff"); java.io.File(box, foreign).writeText(core.encodeBackup(core.data.copy(vehicles = emptyList(), places = listOf(Place("33333333-3333-4333-8333-333333333333", "X", 51.0, 13.0)))))
+            // Misslingt das Umstellen, bleibt alles lesbar
+            val before = files(); TestFolder.trouble = true; auto.protect(old, true).join(); assertNotNull(auto.error); assertEquals(before, files()); TestFolder.trouble = false
+            assertTrue("${auto.error}", auto.run()); assertNull(auto.error); assertEquals(listOf(foreign), files().filter { it.endsWith(".json") }); val mine = files().filter { Keep.lock(it) != null }; assertEquals(3, mine.size); assertTrue(auto.states().map { it.at }.containsAll(times)); assertEquals(listOf(Seal.photo(photo, head(mine[0])!!.lock.id)), pictures())
+            mine.forEach { n -> val t = java.io.File(box, n).readBytes().toString(Charsets.ISO_8859_1); assertFalse("Geheimwagen" in t); assertEquals(listOf(photo), head(n)!!.photos); assertNotNull(Seal.open(head(n)!!.lock, old)) }
+            assertFalse(prefs.all.values.any { old in "$it" })
+            // Neues Passwort: Alle eigenen Stände öffnen damit, das Foto bleibt dasselbe
+            val seen = pictures().associateWith { java.io.File(belege, it).lastModified() }; delay(1100); auto.protect(pw).join(); assertNull(auto.error); files().filter { Keep.lock(it) != null }.let { l -> assertEquals(4, l.size); l.forEach { assertNull(Seal.open(head(it)!!.lock, old)); assertNotNull(Seal.open(head(it)!!.lock, pw)) } }; assertEquals(seen, pictures().associateWith { java.io.File(belege, it).lastModified() }); assertTrue(auto.check(pw)); assertFalse(auto.check(old))
+            // Passwort ändern, während Verschlüsselung oder automatische Sicherung aus ist: Vorhandene ziehen trotzdem mit, unverschlüsselte bleiben
+            auto.encrypt(false).join(); val open = files().filter { it.endsWith(".json") }; val shut = files().size; assertEquals(2, open.size); auto.protect("drittes Passwort 3").join(); assertFalse(auto.behind); assertTrue(auto.plain); assertEquals(shut, files().size); assertEquals(open, files().filter { it.endsWith(".json") }); files().filter { Keep.lock(it) != null }.forEach { assertNotNull(Seal.open(head(it)!!.lock, "drittes Passwort 3")) }
+            auto.encrypt(true).join(); core.settings { it.copy(backup = false) }; auto.protect(pw).join(); assertFalse(auto.behind); files().filter { Keep.lock(it) != null }.forEach { assertNotNull(Seal.open(head(it)!!.lock, pw)) }; core.settings { it.copy(backup = true) }
+            // Verschlüsselung einschalten, während die automatische Sicherung aus ist: Vorhandene lesbare Stände und Fotos werden trotzdem umgestellt, notfalls beim nächsten Start
+            for (late in listOf(false, true)) { auto.encrypt(false).join(); core.changeVehicle(car) { it.copy(liters = it.liters + 1) }; delay(1100); assertTrue(auto.run()); val bare = files().filter { it.endsWith(".json") }; assertTrue(bare.size > 1); assertTrue(photo in pictures()); core.settings { it.copy(backup = false) }
+                TestFolder.trouble = late; auto.encrypt(true).join(); assertEquals(late, auto.behind); if (late) { assertEquals(bare, files().filter { it.endsWith(".json") }); TestFolder.trouble = false; val next = Backups(ctx, core); assertTrue(next.behind); next.check(); withTimeout(20_000) { while (next.behind) delay(50) } }
+                assertEquals(listOf(foreign), files().filter { it.endsWith(".json") }); assertFalse(photo in pictures()); core.settings { it.copy(backup = true) } }; core.changeVehicle(car) { it.copy(liters = 41) }; assertTrue(auto.run())
+            // Beim Umstellen beendet: Der nächste Start holt es nach, auch ohne Änderung. Gleicher Zeitpunkt mit anderem Inhalt: Beides bleibt erhalten
+            val t0 = times[0] - 5 * DAY; fun loose(n: String, name: String) = java.io.File(box, n).writeText(core.encodeBackup(core.data.copy(vehicles = core.data.vehicles.map { it.copy(name = name) })))
+            val kenn = Keep.parse(files().first { Keep.lock(it) != null })!!.second
+            loose(Keep.name(t0, kenn), "Eins"); loose(Keep.name(t0, kenn).replace(".json", " (1).json"), "Zwei"); assertEquals(2, files().count { Keep.parse(it) == t0 to kenn }); prefs.edit().putBoolean("umstellen", true).commit()
+            val later = Backups(ctx, core); assertTrue(later.run()); assertFalse(prefs.contains("umstellen")); assertEquals(listOf(foreign), files().filter { it.endsWith(".json") }); val both = later.states().filter { it.own && it.at in t0..t0 + 5000 }; assertEquals(2, both.size)
+            assertEquals(setOf("Eins", "Zwei"), both.map { s -> later.restore(s); core.data.car!!.name.also { delay(1100) } }.toSet()); core.changeVehicle(car) { it.copy(name = "Geheimwagen") }; assertTrue(later.run())
+            // Der Schlüsselspeicher vergisst den Schlüssel: anhalten, nie unverschlüsselt weitermachen
+            prefs.edit().remove("schluessel").commit(); val lost = Backups(ctx, core); val had = files(); core.changeVehicle(car) { it.copy(liters = 42) }; assertFalse(lost.run()); assertTrue(lost.stuck); assertEquals(had, files()); assertTrue(Backups(ctx, core).stuck); assertTrue(try { lost.protect("noch ein Passwort 3"); false } catch (e: java.io.IOException) { true }); assertNull(lost.unlock("ganz falsches Wort")); lost.unlock(pw)!!.join(); assertFalse(lost.stuck); assertEquals(had.size + 1, files().size); assertTrue(files().filter { it !in had }.all { Keep.lock(it) != null })
+            // Verlorener Schlüssel, seither nichts geändert: Beim Einlesen genügt das eingegebene Passwort und wird gleich wieder hinterlegt. Mit einem anderen passenden erscheint die Aufforderung
+            prefs.edit().remove("schluessel").commit(); Backups(ctx, core).let { b -> assertFalse(b.stuck); b.restore(b.states().first { it.own && it.sealed }, pw); assertFalse(b.stuck); assertNull(b.error); assertTrue(b.run()) }; assertTrue(Backups(ctx, core).run()); core.changeVehicle(car) { it.copy(liters = 42) }; lost.run()
+            // Passwort lässt sich nicht speichern: Es gilt auch später nicht, weder nach weiteren Änderungen noch nach einem Neustart
+            for (anew in listOf(false, true)) { if (anew) prefs.edit().remove("schluessel").commit(); val held = Backups(ctx, core); val dir = java.io.File(ctx.dataDir, "shared_prefs"); val kept = prefs.all.filterKeys { it in setOf("paket", "schluessel", "schloss", "klar") }
+                assertTrue(dir.setWritable(false)); try { assertTrue(try { held.protect("nie gespeichert 9", true, anew); false } catch (e: java.io.IOException) { true }); held.encrypt(false).join(); assertFalse(held.plain) } finally { dir.setWritable(true) }
+                prefs.edit().putLong("probe", 1).commit(); assertEquals(kept, prefs.all.filterKeys { it in setOf("paket", "schluessel", "schloss", "klar") }); Backups(ctx, core).let { b -> assertTrue(b.check(pw)); assertFalse(b.check("nie gespeichert 9")); core.changeVehicle(car) { it.copy(liters = it.liters + 1) }; if (anew) { assertFalse(b.run()); b.unlock(pw)!!.join() } else assertTrue(b.run()) }
+                files().filter { Keep.lock(it) != null }.forEach { assertNotNull(Seal.open(head(it)!!.lock, pw)) } }
+            core.changeVehicle(car) { it.copy(liters = 42) }; assertTrue(Backups(ctx, core).run())
+            // Dasselbe bei unverschlüsselter Automatik: Die Sicherung von Hand meldet es, und das Eingeben des Passworts bleibt erreichbar
+            lost.encrypt(false).join(); prefs.edit().remove("schluessel").commit(); val gone = Backups(ctx, core); assertFalse(gone.stuck); hand.delete(); assertTrue(try { gone.export(android.net.Uri.fromFile(hand), true, true); false } catch (e: java.io.IOException) { true }); assertFalse(hand.exists() && hand.length() > 0); assertTrue(gone.stuck)
+            core.changeVehicle(car) { it.copy(liters = 43) }; assertTrue(gone.run()); assertTrue(gone.stuck); gone.unlock(pw)!!.join(); assertFalse(gone.stuck); assertTrue(gone.plain); gone.encrypt(true).join(); core.changeVehicle(car) { it.copy(liters = 42) }; assertTrue(gone.run())
+            // Von Hand, mit Fotos
+            hand.delete(); hand.createNewFile(); gone.export(android.net.Uri.fromFile(hand), true, true); assertNotNull(hand.inputStream().use(Seal::head)); hand.readBytes().let { assertFalse("Geheimwagen" in it.toString(Charsets.ISO_8859_1)) }
+            // Neuinstallation: Das vorhandene Passwort genügt, auch für die Fotos
+            prefs.edit().clear().commit(); core.update { AppData() }; core.photos.file(photo).delete(); val fresh = Backups(ctx, core); assertTrue(fresh.use(uri)); assertTrue(fresh.undecided && fresh.known())
+            assertTrue(try { fresh.restore(fresh.states().first { it.sealed }); false } catch (e: LockedException) { true }); assertNull(fresh.unlock(old)); fresh.unlock(pw)!!.join(); fresh.restore(fresh.states().first { it.sealed }); assertEquals("Geheimwagen", core.data.car!!.name); assertEquals(42, core.data.car!!.liters); assertTrue(core.photos.file(photo).readBytes().contentEquals(picture))
+            // Datei von Hand ohne hinterlegtes Passwort einlesen
+            prefs.edit().clear().commit(); core.update { AppData() }; core.photos.file(photo).delete(); val other = Backups(ctx, core); val u = android.net.Uri.fromFile(hand)
+            assertTrue(try { other.import(u); false } catch (e: LockedException) { true }); assertTrue(try { other.import(u, old); false } catch (e: LockedException) { false } catch (e: ApiException) { true }); assertTrue(core.data.vehicles.isEmpty()); val whole = hand.readBytes(); hand.writeBytes(whole.copyOf(whole.size - 20)); assertTrue(try { other.import(u, pw); false } catch (e: java.io.IOException) { e.why() == tr(S.seal_damaged) }); assertTrue(core.data.vehicles.isEmpty())
+            hand.writeBytes(whole); other.import(u, pw); assertEquals("Geheimwagen", core.data.car!!.name); assertTrue(core.photos.file(photo).readBytes().contentEquals(picture))
+        } finally { TestFolder.trouble = false; core.update { AppData() }; prefs.edit().clear().commit(); first.encrypt(false); hand.delete(); raw.delete(); box.deleteRecursively(); core.changeKey("") } }
 }

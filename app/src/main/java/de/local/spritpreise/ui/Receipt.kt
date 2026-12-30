@@ -46,8 +46,8 @@ class Receipt(val add: @Composable () -> Unit, val busy: Boolean)
                 IconButton({ set(null) }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_close, tr(S.photo_remove)) } } } }
         else Box { OutlinedButton({ menu = true }) { Ic(R.ic_receipt_long, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.photo_add)) }
             DropdownMenu(menu, { menu = false }) { @Composable fun Item(t: Int, icon: Int, f: () -> Unit) = DropdownMenuItem({ Text(tr(t)) }, { menu = false; start(f) }, leadingIcon = { Ic(icon) })
-                Item(S.photo_camera, R.ic_photo_camera) { camera.launch(FileProvider.getUriForFile(ctx, "${ctx.packageName}.dateien", core.photos.shot)) }
-                Item(S.photo_gallery, R.ic_image) { gallery.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }; Item(S.photo_files, R.ic_folder) { files.launch(arrayOf("image/*", "application/pdf")) } } }
+                Item(S.photo_camera, R.ic_photo_camera) { camera.go(ctx, FileProvider.getUriForFile(ctx, "${ctx.packageName}.dateien", core.photos.shot)) }
+                Item(S.photo_gallery, R.ic_image) { gallery.go(ctx, PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }; Item(S.photo_files, R.ic_folder) { files.go(ctx, arrayOf("image/*", "application/pdf")) } } }
     }, coming != null) }
 
 /** Bildschirmfüllende Ansicht, mit zwei Fingern oder Doppeltipp vergrößerbar */
