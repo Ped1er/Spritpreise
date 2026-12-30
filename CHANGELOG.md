@@ -1,5 +1,30 @@
 # Änderungen
 
+## 1.9 (30.12.2026)
+
+**Shortcuts am App-Symbol**
+
+- Langes Drücken auf das App-Symbol führt direkt zu Tankfüllung eintragen, Favoriten, Mein Standort und Tankbuch
+- In den Einstellungen wählbar und sortierbar, zusätzlich mit günstigster Tankstelle, Ortssuche, einzelnen Orten, Favoriten und Fahrzeugen
+
+**Schneller eintragen**
+
+- Von Liter, Betrag und Preis pro Liter genügen zwei Angaben, die dritte berechnet die App und zeigt sie grau an
+- An der Tankstelle übernimmt die App Tankstelle und Preis selbst, wenn der genaue Standort freigegeben und eindeutig ist. Sonst schlägt sie einen Preis vor, der erst nach dem Antippen gilt.
+- „Hier getankt“ in den Details einer Tankstelle
+- Tankstelle je Eintrag, freiwillig und jederzeit änderbar
+- Fehlende Angaben werden markiert, Geschätztes wird nie gespeichert
+
+**Teiltankungen**
+
+- Die App erkennt sie ohne Schalter und fasst sie für den Verbrauch mit den folgenden Füllungen zusammen. Kosten, Liter und Kilometer zählen sofort.
+- Nachfrage im Tankbuch, wenn vermutlich eine Tankfüllung fehlt
+
+**Tankbuch als CSV**
+
+- Exportieren und wieder importieren, auch nach dem Bearbeiten in einer Tabelle
+- Der Import zeigt vorher, was neu, vorhanden oder fehlerhaft ist, ergänzt nur und legt keine Einträge doppelt an
+
 ## 1.8 (30.12.2026)
 
 - Orte: Die günstigste Tankstelle ist nicht mehr größer als die anderen

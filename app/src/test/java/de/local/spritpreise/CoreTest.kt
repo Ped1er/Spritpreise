@@ -64,6 +64,84 @@ class CoreTest {
         assertEquals(6.0, v.copy(fills = List(20) { f(it, 100_000 + it * 500, if (it < 10) 60.0 else 30.0) }).measured!!, .0001)
         assertEquals(41.23, number("41,23")!!, .0); assertEquals(41.23, number(" 41.23")!!, .0); listOf("", ",", "1,2,3", "NaN", "1e999").forEach { assertNull(it, number(it)) }
     }
+    private fun fill(day: Int, km: Int, l: Double, cost: Int? = null, gap: Boolean = false, sure: Boolean = false) = Fill(Instant.parse("2026-01-01T11:00:00Z").toEpochMilli() + day * DAY, km, l, cost, gap, sure = sure)
+    /** Fährt mit [use] l/100 km und tankt nach jeder Strecke voll oder nur die angegebene Menge */
+    private fun trip(use: Double, tank: Double, vararg legs: Pair<Int, Double?>, prior: Double = 7.0): Vehicle { var km = 10_000; var miss = 0.0; val l = mutableListOf(fill(0, km, 40.0)); legs.forEachIndexed { i, (d, part) -> km += d; miss += d * use / 100; val x = part ?: miss; miss -= x; assertTrue("Tank leer", miss + x <= tank); l += fill(i + 1, km, x, 5000) }; return Vehicle("t", "T", liters = 40, consumption = prior, auto = true, fills = l) }
+    @Test fun teiltankungen() {
+        // Beispiel: 10 l nach 300 km, dann voll nach weiteren 200 km
+        val a = trip(7.0, 50.0, 300 to 10.0); assertTrue(a.book.open); assertNull(a.latest); assertNull(a.measured); assertEquals(7.0, a.per100, .0); assertEquals(setOf(10_300), a.book.partial); assertEquals(5000L, a.total.cost); assertEquals(300, a.total.km)
+        assertNull(a.doubt(fill(2, 10_500, 25.0))); assertNull(Vehicle("t", "T", fills = a.fills.take(1)).doubt(a.fills[1]))
+        val b = trip(7.0, 50.0, 300 to 10.0, 200 to null); assertFalse(b.book.open); assertEquals(1, b.book.sections.size); assertEquals(7.0, b.latest!!, .001); assertEquals(7.0, b.measured!!, .001); assertEquals(2, b.counted); assertTrue(b.book.missing.isEmpty())
+        // Mehrere hintereinander, auch mit ganz anderem Verbrauch als eingetragen
+        for (use in listOf(4.0, 5.5, 7.0, 9.0, 12.0)) { val v = trip(use, 80.0, 500 to null, 450 to null, 500 to null, 300 to 8.0, 200 to 10.0, 150 to null, 500 to null, 400 to 12.0, 200 to null, 480 to null)
+            assertEquals("$use", use, v.measured!!, use * .02); assertTrue("$use", v.book.missing.isEmpty()); assertFalse(v.book.open); v.book.sections.drop(3).forEach { assertEquals("$use bei ${it.end.km}", use, it.per100, use * .15) }; assertEquals(use, v.latest!!, use * .15) }
+        // Startpunkt nicht vollgetankt: erster Wert zu hoch, daher keiner
+        val s = Vehicle("t", "T", auto = true, fills = listOf(fill(0, 1000, 10.0), fill(1, 1200, 45.0), fill(2, 1700, 35.0))); assertEquals(setOf(1200), s.book.vague); assertEquals(7.0, s.measured!!, .001)
+        // Vergessene Tankfüllung: fragen, bis zur Antwort nicht mitzählen
+        val ok = arrayOf<Pair<Int, Double?>>(500 to null, 500 to null, 500 to null); val g = trip(7.0, 50.0, *ok); val end = g.fills.last(); val lost = fill(9, end.km + 1000, 35.0)
+        assertTrue("1.000" in g.doubt(lost)!!); assertNull(g.doubt(lost.copy(gap = true))); val w = g.put(lost, null); assertEquals(listOf(lost), w.book.missing); assertEquals(7.0, w.measured!!, .001); assertNull(w.latest)
+        assertTrue(g.put(lost.copy(sure = true), null).book.missing.isEmpty()); assertTrue(g.put(lost.copy(gap = true), null).book.missing.isEmpty())
+        // Zwei vergessene zugleich verderben den Vergleichswert nicht
+        val two = trip(7.0, 50.0, *Array(9) { 550 to null }).let { t -> t.copy(fills = t.fills.filterIndexed { n, _ -> n != 2 && n != 6 }) }; assertEquals(2, two.book.missing.size); assertEquals(7.0, two.measured!!, .001)
+        // Kleinerer Rückstand, der trotz normaler Füllungen danach nie nachgeholt wird
+        var k = g.put(fill(9, end.km + 700, 28.0), null); for (i in 1..5) k = k.put(fill(9 + i, end.km + 700 + i * 500, 35.0), null); assertEquals(listOf(end.km + 700), k.book.missing.map { it.km }); assertEquals(7.0, k.latest!!, .001)
+    }
+    /** Zufällige Fahrten: Es wird nie zu Unrecht nach einer vergessenen Füllung gefragt und der Schnitt bleibt nah am wirklichen Verbrauch */
+    @Test fun teiltankungenZufall() { val r = java.util.Random(3); var asked = 0; var worst = 0.0; var single = 0; var values = 0
+        repeat(400) { val use = 4 + r.nextInt(8) + r.nextDouble(); var miss = 0.0; var km = 5000; val l = mutableListOf(fill(0, km, 40.0)); val tank = 55.0
+            for (i in 1..30) { val d = 100 + r.nextInt(((tank - miss - 3) / use * 100 - 100).toInt().coerceIn(1, 600)); val need = d * use / 100 * (.9 + .2 * r.nextDouble()); if (miss + need > tank) break
+                miss += need; km += d; val x = Math.round((if (r.nextInt(4) == 0) miss * (.2 + .6 * r.nextDouble()) else miss) * 100) / 100.0; miss = maxOf(0.0, miss - x); l += fill(i, km, maxOf(1.0, x)) }
+            val v = Vehicle("z", "Z", liters = 40, consumption = 7.0, auto = true, fills = l); if (l.size < 15) return@repeat
+            if (v.book.missing.isNotEmpty()) asked++; worst = maxOf(worst, Math.abs(v.total.per100!! / use - 1)); v.book.sections.forEach { values++; if (Math.abs(it.per100 / use - 1) > .3) single++ } }
+        println("gefragt $asked, Schnitt höchstens ${worst * 100} % daneben, einzelne über 30 %: $single von $values"); assertTrue("$asked", asked <= 12); assertTrue("$worst", worst < .08); assertTrue("$single/$values", single < values * .03)
+    }
+    /** Immer vollgetankt: Anhänger, Stadtverkehr oder Schwankungen sind weder Teiltankung noch Lücke */
+    @Test fun verbrauchSchwankt() { fun v(vararg p: Triple<Int, Int, Double>): Vehicle { var km = 1000; var n = 0; val l = mutableListOf(fill(0, km, 40.0)); p.forEach { (c, d, x) -> repeat(c) { km += d; l += fill(++n, km, x) } }; return Vehicle("t", "T", auto = true, liters = 40, fills = l) }
+        val a = v(Triple(8, 600, 42.0), Triple(4, 400, 46.0), Triple(8, 600, 42.0)); for (n in 2..a.fills.size) assertTrue("$n", a.copy(fills = a.fills.take(n)).book.missing.isEmpty()); assertEquals(856.0 / 11200 * 100, a.total.per100!!, .05)
+        val b = v(Triple(12, 450, 40.5), Triple(8, 700, 42.0)); for (n in 2..b.fills.size) assertTrue("$n", b.copy(fills = b.fills.take(n)).book.missing.isEmpty())
+        // Eine normale Fahrt zwischen Anhängerfahrten
+        val c = v(Triple(8, 700, 45.5), Triple(4, 420, 44.1), Triple(1, 700, 45.5), Triple(4, 420, 44.1), Triple(8, 700, 45.5)); for (n in 2..c.fills.size) assertTrue("$n", c.copy(fills = c.fills.take(n)).book.missing.isEmpty())
+        val r = java.util.Random(5); var asked = 0; repeat(300) { var km = 1000; val x = Vehicle("t", "T", fills = List(21) { i -> if (i > 0) km += 500; fill(i, km, maxOf(20.0, 35 * (1 + .15 * r.nextGaussian()))) }); if (x.book.missing.isNotEmpty()) asked++; assertEquals(7.0, x.total.per100!!, 1.0) }; println("Schwankung: gefragt $asked von 300"); assertTrue("$asked", asked < 30) }
+    @Test fun nachbarn() { val v = Vehicle("t", "T", fills = listOf(fill(0, 1000, 40.0), fill(1, 1500, 20.0, gap = true), fill(2, 2000, 35.0, sure = true), fill(3, 2500, 35.0)))
+        v.without(v.fills[1]).let { assertTrue(it.fills[1].gap); assertFalse(it.fills[1].sure); assertEquals(v.fills[3], it.fills[2]) }; assertFalse(v.without(v.fills[0]).fills[0].gap)
+        v.enter(fill(1, 1250, 17.0), null).let { assertFalse(it.fills[2].gap); assertTrue(it.fills[3].sure) }; assertTrue(v.enter(v.fills[1].copy(liters = 21.0), v.fills[1]).fills.let { it[1].gap && it[2].sure }) }
+    @Test fun standortGenau() { assertTrue(unmistakable(listOf(20.0), 5.0)); assertTrue(unmistakable(listOf(20.0, 140.0), 50.0)); assertTrue(unmistakable(listOf(110.0, 200.0), 20.0))
+        assertFalse(unmistakable(emptyList(), 5.0)); assertFalse(unmistakable(listOf(20.0), 51.0)); assertFalse(unmistakable(listOf(20.0), 2000.0)) // zu ungenau
+        assertFalse(unmistakable(listOf(130.0), 5.0)); assertFalse(unmistakable(listOf(110.0), 45.0)) // zu weit weg
+        assertFalse(unmistakable(listOf(20.0, 45.0), 5.0)); assertFalse(unmistakable(listOf(20.0, 90.0), 40.0)) } // zwei kommen in Frage
+    @Test fun nurStartpunkt() { val v = Vehicle("t", "T", fills = listOf(fill(0, 1000, 0.0))); assertTrue(de.local.spritpreise.ui.lastMonths(v.months().filter { it.second.liters > 0 || it.second.km > 0 }).isEmpty()) }
+    /** Nach dauerhaft gestiegenem Verbrauch fällt eine vergessene Füllung trotzdem auf; nach „Nein, alles da“ gilt danach nichts als Teiltankung */
+    @Test fun vergessen() { fun full(vararg p: Pair<Int, Double>, skip: Int, sure: Boolean = false): Vehicle { var km = 1000; var n = 0; val l = mutableListOf(fill(0, km, 42.0)); p.forEach { (c, x) -> repeat(c) { km += (4200 / x).toInt(); if (++n != skip) l += fill(n, km, 42.0, sure = sure && n == skip + 1) } }; return Vehicle("t", "T", fills = l) }
+        for (behind in 4..8) { val v = full(20 to 5.5, 13 + behind to 8.0, skip = 32); assertEquals("$behind", 1, v.book.missing.size); assertEquals(8.0, v.latest!!, .1) }
+        for (behind in 0..6) { val v = full(10 + behind to 7.0, skip = 9, sure = true); assertTrue(v.book.missing.isEmpty()); assertTrue("$behind ${v.book.partial}", v.book.partial.isEmpty() && !v.book.open); assertEquals(if (behind == 0) 3.5 else 7.0, v.latest!!, .1) } }
+    @Test fun csvFehler() { val e = Vehicle("a", "A"); fun read(t: String) = Csv.read("Datum;Kilometerstand;Liter;Betrag;Tankstelle\n$t", e, false, LocalDate.of(2026, 12, 30))!!
+        // Ein Tippfehler im Kilometerstand kostet nur diese Zeile
+        read("01.10.2026;98000;30;50\n01.11.2026;99000;30;50\n01.12.2026;1000;30;50\n10.12.2026;100500;30;50").let { assertEquals(3, it.new); assertEquals(listOf(4), it.bad.map { b -> b.line }) }
+        read("01.10.2026;98000;30;50;\"Aral\n01.11.2026;99000;30;50;").let { assertEquals(1, it.new); assertEquals(listOf(2), it.bad.map { b -> b.line }) }
+        // Später zufällig geschlossen: Keine Zeile darf unbemerkt verschwinden
+        read("01.09.2026;98000;30;50;\"Aral\n01.10.2026;99000;31;50;Shell\r\n01.11.2026;99500;32;50;\"Esso\"\n01.12.2026;99900;33;50;Jet").let { assertEquals(listOf(99000, 99500, 99900), it.vehicle.fills.map { f -> f.km }); assertEquals("Esso", it.vehicle.fills[1].name); assertEquals(listOf(2), it.bad.map { b -> b.line }) }
+        read("01.09.2026;98000;30;50;\"Aral\n01.10.2026;99000;31;50;Shell\n01.11.2026;99500;32;50;Esso\"\n01.12.2026;99900;33;50;Jet").let { assertEquals(3, it.new); assertEquals(listOf(2), it.bad.map { b -> b.line }) }
+        val slow = System.nanoTime(); read("x\";\"\n".repeat(150_000)); assertTrue((System.nanoTime() - slow) / 1e9 < 5)
+        read("01.09.2026;98000;30;50;\"Aral\n Nord\" ;x\n01.10.2026;1;x;50;").let { assertEquals("Aral\n Nord", it.vehicle.fills[0].name); assertEquals(listOf(4), it.bad.map { b -> b.line }) }
+        Csv.read("Datum;km;Liter;Betrag;Preis pro Liter\n01.09.2026;98000;30;;1,799 €/l\n01.10.2026;99000;30;;abc\n01.11.2026;99500;30;;1,799 EUR/L\n01.12.2026;99900;30;;-", e, false, LocalDate.of(2026, 12, 30))!!.let { assertEquals(listOf(5397, 5397, null), it.vehicle.fills.map { f -> f.cost }); assertEquals(1, it.bad.size) }
+        assertEquals(1, read("05/06/2026;98000;30;50").bad.size); assertEquals(LocalDate.of(2026, 5, 6), read("05/06/2026;98000;30;50\n05/28/2026;99000;30;50").vehicle.fills[0].day); assertEquals(LocalDate.of(2026, 6, 5), read("05/06/2026;98000;30;50\n28/06/2026;99000;30;50").vehicle.fills[0].day)
+        assertEquals(1, read("01.10.2026;1,25E+05;30;50").bad.size); assertEquals(125_000, read("01.10.2026;125'000;30;50").vehicle.fills[0].km)
+        val v = Vehicle("a", "A", fills = listOf(fill(0, 1000, 40.0), fill(5, 2000, 30.0, 5000, sure = true))); assertTrue(Csv.read(Csv.export(v), e)!!.vehicle.fills[1].sure) }
+    @Test fun csv() { val day = LocalDate.of(2026, 12, 30); fun read(t: String, v: Vehicle, twins: Boolean = false) = Csv.read(t, v, twins, day)
+        val f = listOf(fill(0, 1000, 0.0), fill(5, 1500, 30.55, 5123).copy(station = "474e5046-deaf-4f9b-9a32-9797b778f047", name = "Aral; \"Süd\", Weg 1"), fill(9, 2100, 40.0, null, true).copy(name = "=1+1")); val v = Vehicle("a", "A", fills = f); val empty = v.copy(fills = emptyList())
+        for (lang in listOf("values-de", "values")) { use(lang); val t = Csv.export(v); use("values-de"); val r = read(Csv.decode(t.toByteArray()), empty)!!; assertEquals(3, r.new); assertTrue(r.bad.isEmpty()); assertEquals(f.map { listOf(it.day, it.km, it.liters, it.cost, it.gap, it.station, it.name) }, r.vehicle.fills.map { listOf(it.day, it.km, it.liters, it.cost, it.gap, it.station, it.name) })
+            assertTrue("'=1+1" in t); read(t, v)!!.let { assertEquals(0, it.new); assertEquals(3, it.same); assertEquals(v, it.vehicle) } }
+        // Abweichendes bleibt, wie es ist; gleiche Tankfüllung mit anderem Kilometerstand nur auf Wunsch
+        val head = "Datum;Kilometerstand;Liter;Betrag\n"; read(head + "06.01.2026;1.500;31;51,23\n", v)!!.let { assertEquals(1, it.differs.size); assertEquals(v, it.vehicle) }
+        val twin = head + "06.01.2026;1505;30,55;51,23\n"; read(twin, v)!!.let { assertEquals(1, it.twins.size); assertEquals(0, it.new) }; assertEquals(1, read(twin, v, true)!!.new)
+        // Fehler nennen die Zeile; andere Trennzeichen, Tausenderpunkte und Preis statt Betrag
+        read(head + "31.02.2026;1600;30;50\n07.01.2026;;30;50\n08.01.2026;1700;999;50\n\n01.01.2025;1800;30;50\n01.01.2027;9000;30;50\n12.01.2026;2.700;40;1.234,50 €\n", v)!!.let { assertEquals(listOf(2, 3, 4, 6, 7), it.bad.map { b -> b.line }); assertEquals(1, it.new); assertEquals(123450, it.vehicle.fills.last().cost) }
+        read("Date,Odometer,Litres,Price per litre\r\n2026-02-01,\"3,000\",40.5,1.799\r\n", v)!!.let { assertEquals(3000, it.vehicle.fills.last().km); assertEquals(7286, it.vehicle.fills.last().cost) }
+        assertNull(read("a;b\n1;2", v)); assertNull(read("", v)); assertEquals("ä", Csv.decode(byteArrayOf(0xE4.toByte()))); read(head + "\"01.02.2026;1600;30", v)!!.let { assertEquals(0, it.new) }
+    }
+    @Test fun shortcuts() { val p = Place("p", "Arbeit", 1.0, 1.0); val d = AppData(places = listOf(p)); assertEquals(listOf("favs", "here"), Shortcut.chosen(d).map { it.key })
+        val on = d.copy(vehicles = listOf(Vehicle("a", "A"), Vehicle("b", "B")), settings = Settings(vehicles = true)); assertEquals(Shortcut.DEFAULT, Shortcut.chosen(on).map { it.key })
+        assertEquals(listOf("place:p", "fill:b"), Shortcut.chosen(on.copy(settings = on.settings.copy(shortcuts = listOf("place:p", "place:weg", "fill:b", "fill:b")))).map { it.key }); assertEquals(Shortcut.all(on).size, Shortcut.all(on).map { it.key }.toSet().size) }
     @Test fun monate() {
         fun f(t: String, km: Int, l: Double, cost: Int?) = Fill(Instant.parse(t).toEpochMilli(), km, l, cost)
         val v = Vehicle("a", "A", fills = listOf(f("2026-10-31T22:59:00Z", 1000, 40.0, 7000), f("2026-10-31T23:01:00Z", 1500, 30.0, 5100), f("2026-12-01T12:00:00Z", 2500, 70.0, null)))

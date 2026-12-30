@@ -19,7 +19,7 @@ class App : Application() {
     private fun language() { val l = Language.list(this); if (l.toLanguageTags() == tags) return
         tags = l.toLanguageTags(); strings = createConfigurationContext(android.content.res.Configuration().apply { setLocales(l) }).resources; channel() }
     override fun onCreate() {
-        super.onCreate(); texts = { id, a -> strings!!.let { if (a.isEmpty()) it.getString(id) else it.getString(id, *a) } }; Language.migrate(this); language()
+        super.onCreate(); texts = { id, a -> strings!!.let { if (a.isEmpty()) it.getString(id) else it.getString(id, *a) } }; Language.migrate(this); language(); publishShortcuts(this, core.data) // auch nach einem Sprachwechsel bei beendeter App
         // Durchsichtige Widgets richten ihre Schriftfarbe nach dem Hintergrundbild
         onWallpaper(this) { if (core.data.settings.widgets == Backdrop.CLEAR) core.scope.launch { runCatching { refreshWidget(this@App) } } }
     }
@@ -28,7 +28,7 @@ class App : Application() {
         val n = c.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK; if (n != night) { night = n; if (!systemColors) core.scope.launch { runCatching { refreshWidget(this@App) } } } }
     private var night = android.content.res.Resources.getSystem().configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
     /** nach einem möglichen Sprachwechsel, auch beim Start eines Fensters */
-    fun relabel() { language(); val p = getSharedPreferences("sprache", MODE_PRIVATE); if (p.getString("widgets", "") == tags) return // auch wenn sie bei beendeter App gewechselt hat
+    fun relabel() { language(); publishShortcuts(this, core.data); val p = getSharedPreferences("sprache", MODE_PRIVATE); if (p.getString("widgets", "") == tags) return // auch wenn sie bei beendeter App gewechselt hat
         p.edit().putString("widgets", tags).apply(); core.scope.launch { runCatching { refreshWidget(this@App) } } }
     /** erneutes Anlegen ändert nur Name und Beschreibung */
     private fun channel() {

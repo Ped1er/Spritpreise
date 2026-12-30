@@ -1,5 +1,6 @@
 package de.local.spritpreise
 
+import kotlinx.coroutines.launch
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.*
@@ -38,6 +39,10 @@ class Nav(private val kept: SavedStateHandle) : ViewModel() {
     var started by keep("gestartet", false)
     /** siehe [LocalOpened] */
     var opened by keep("geoeffnet", 0)
+    /** Tankfüllung eintragen: Fahrzeug und, falls von dort geöffnet, die Tankstelle */
+    var fill by keep<String?>("tanken", null); var fillAt by keep<String?>("tankstelle", null)
+    /** offene Aufträge eines Shortcuts an die Ortsansicht: Suche öffnen, günstigste Tankstelle wählen */
+    var find by keep("suchen", false); var cheap by mutableStateOf(false)
     val snack = SnackbarHostState()
 }
 
@@ -45,7 +50,7 @@ class MainActivity : ComponentActivity() {
     private val nav: Nav by viewModels()
     override fun attachBaseContext(c: android.content.Context) { super.attachBaseContext(c); Language.apply(this) }
     override fun onCreate(state: Bundle?) {
-        super.onCreate(state); (application as App).relabel(); Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (!nav.started) { nav.started = true; nav.tab = core.data.home }; if (state == null) handle(intent)
+        super.onCreate(state); (application as App).relabel(); Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (!nav.started) { nav.started = true; nav.tab = core.data.home }; if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
         setContent {
             val mode = core.data.settings.theme; val sys = androidx.compose.foundation.isSystemInDarkTheme(); val dark = if (mode == ThemeMode.SYSTEM) sys else mode == ThemeMode.DARK
             LaunchedEffect(dark) { val s = SystemBarStyle.auto(0, 0) { dark }; enableEdgeToEdge(s, s) }
@@ -53,8 +58,26 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
-    private fun handle(i: Intent) { if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { nav.detail = it; nav.opened++; nav.keyEdit = false }
+    private fun handle(i: Intent) { if (i.action == SHORTCUT) i.getStringExtra("shortcut")?.let(::shortcut)
+        if (i.action == "station" || i.action == "place") clear()
+        if (i.action == "station") i.getStringExtra("station")?.takeIf { core.station(it) != null }?.let { nav.detail = it; nav.opened++; nav.keyEdit = false }
         if (i.action == "place") i.getStringExtra("place")?.takeIf { p -> core.data.places.any { it.id == p } }?.let { p -> nav.detail = null; nav.selected = null; nav.tab = 0; nav.opened++; nav.keyEdit = false; core.update { it.copy(selected = p) } } }
+    private fun clear() { core.stopSeeking(); nav.fill = null; nav.fillAt = null; nav.find = false; nav.cheap = false }
+    /** Gibt es das Ziel nicht mehr, öffnet sich nur die App */
+    private fun shortcut(key: String) { val d = core.data; val id = key.substringAfter(':', ""); if (core.key.isBlank()) return
+        val car = if (key.substringBefore(':') != "fill") null else if (id.isEmpty()) d.car else if (d.car != null) d.vehicles.firstOrNull { it.id == id } else null
+        if (car != null && nav.fill == car.id) return // schon offen: Eingaben behalten
+        if (car == null && Shortcut.all(d).none { it.key == key } && !(key.startsWith("station:") && core.station(id) != null)) return
+        fun go(tab: Int) { nav.detail = null; nav.selected = null; nav.tab = tab }
+        clear(); nav.opened++; nav.keyEdit = false
+        when (key.substringBefore(':')) {
+            "fill" -> if (car != null) { go(if (d.carTab) 3 else nav.tab); if (car.id != d.car?.id) core.selectVehicle(car.id); nav.fill = car.id }
+            "favs" -> go(1); "book" -> if (d.carTab) go(3) else if (d.car != null) { go(2); nav.page = Page.CARS }
+            "search" -> { go(0); nav.find = true }; "cheap" -> { go(0); (d.places.firstOrNull { it.id == d.selected } ?: d.places.firstOrNull())?.let { p -> if (core.loads[p.id]?.let { it.error != null && it.waitUntil <= 0 } == true) core.dismiss(p.id) } // ein alter Fehler soll keinen neuen Versuch verhindern
+                 nav.cheap = d.places.isNotEmpty(); nav.find = d.places.isEmpty() }
+            "here" -> { go(0); val p = d.places.firstOrNull { it.gps }; if (p == null) nav.find = true else core.update { it.copy(selected = p.id) } }
+            "place" -> if (d.places.any { it.id == id }) { go(0); core.update { it.copy(selected = id) } }
+            "station" -> if (core.station(id) != null) nav.detail = id } }
 }
 
 @Composable private fun ComponentActivity.Main(nav: Nav) {
@@ -84,7 +107,7 @@ class MainActivity : ComponentActivity() {
                 val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 AnimatedContent(nav.tab, transitionSpec = { val dir = if (ORDER.indexOf(targetState) > ORDER.indexOf(initialState)) 1 else -1
                     (fadeIn(tween(IN, OUT)) + slideInHorizontally(tween(OUT + IN, easing = GLIDE)) { dir * it / SHIFT }) togetherWith (fadeOut(tween(OUT)) + slideOutHorizontally(tween(OUT + IN, easing = GLIDE)) { -dir * it / SHIFT }) using null }, label = "Reiter") { t -> saved.SaveableStateProvider(t) { when (t) {
-                    1 -> Surface(Modifier.fillMaxSize()) { FavScreen(core, nav) }; 2 -> Surface(Modifier.fillMaxSize()) { SettingsScreen(core, nav) }; 3 -> Surface(Modifier.fillMaxSize()) { CarScreen(core) }; else -> Box(Modifier.fillMaxSize()) } } }
+                    1 -> Surface(Modifier.fillMaxSize()) { FavScreen(core, nav) }; 2 -> Surface(Modifier.fillMaxSize()) { SettingsScreen(core, nav) }; 3 -> Surface(Modifier.fillMaxSize()) { CarScreen(core, nav) }; else -> Box(Modifier.fillMaxSize()) } } }
             }
         } }
         var back by remember { mutableFloatStateOf(0f) }
@@ -95,6 +118,8 @@ class MainActivity : ComponentActivity() {
                     val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder(); holder.SaveableStateProvider(id) { DetailScreen(core, nav, id) } } }
             else Box(Modifier.fillMaxSize())
         }
+        core.data.vehicles.firstOrNull { it.id == nav.fill }?.let { v -> key(v.id, nav.fillAt) { val text = tr(S.fill_done)
+            FillDialog(core, v, null, nav.fillAt, { core.scope.launch { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(text) } }) { nav.fill = null; nav.fillAt = null } } }
     }
 }
 /** Beschriftung eines Reiters: wächst nur wenig mit der Schriftgröße, sonst ragen die Namen ineinander */

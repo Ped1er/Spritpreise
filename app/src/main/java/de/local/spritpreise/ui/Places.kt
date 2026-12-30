@@ -59,12 +59,13 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 @Composable fun PlacesScreen(core: Core, nav: Nav) {
     val d = core.data; val set = core.view; val place = d.places.firstOrNull { it.id == d.selected } ?: d.places.firstOrNull()
     var manage by rememberSaveable { mutableStateOf(false) }; var options by rememberSaveable { mutableStateOf(false) }; var ask by rememberSaveable { mutableStateOf(false) }; var alarm by rememberSaveable(place?.id) { mutableStateOf(false) }; OnOpened { manage = false; options = false; ask = false; alarm = false }
+    LaunchedEffect(nav.find) { if (nav.find) { nav.find = false; manage = true } }
     // Hier oben, weil die Liste je nach Ausrichtung an anderer Stelle steht und Drehen sonst alles verwirft
     val ls = rememberLazyListState(); val jumped = rememberSaveable { mutableIntStateOf(nav.jump) }; val ordered = rememberSaveable { mutableStateOf("") }
     val now = ticking(30_000)
     BoxWithConstraints(Modifier.fillMaxSize()) { val wide = maxWidth; val beside = place != null && set.showMap && (wide >= 600.dp || wide >= 480.dp && wide > maxHeight)
         /** wenig Höhe, z. B. quer: Kopf der Liste rollt mit */ val low = maxHeight < 480.dp
-        val tabs: @Composable () -> Unit = { PlaceTabs(d.places, place?.id, { id -> nav.selected = null; core.update { it.copy(selected = id) } }, if (beside || low && !set.showMap) 0.dp else 12.dp) { manage = true } }; val inList = beside || low && !set.showMap
+        val tabs: @Composable () -> Unit = { PlaceTabs(d.places, place?.id, { id -> nav.selected = null; nav.cheap = false; core.update { it.copy(selected = id) } }, if (beside || low && !set.showMap) 0.dp else 12.dp) { manage = true } }; val inList = beside || low && !set.showMap
         Column(Modifier.fillMaxSize()) {
         if (place == null || !inList) tabs()
         if (place == null) Empty(R.ic_location_on, tr(S.places_none), tr(S.places_none_text), tr(S.place_add)) { manage = true }
@@ -81,6 +82,15 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             LaunchedEffect(list, nav.selected) { if (nav.selected != null && list.none { it.s.id == nav.selected }) nav.selected = null }
             // Vergleich immer mit allen geöffneten, auch wenn ein Filter aktiv ist
             val prices = remember(all, set.fuel) { all.filter { it.open }.mapNotNull { it.s.price(set.fuel) } }
+            // Wer inzwischen selbst etwas wählt, soll nicht umgeleitet werden
+            LaunchedEffect(nav.selected, nav.tab) { if (nav.selected != null || nav.tab != 0) nav.cheap = false }
+            // Shortcut „Günstigste Tankstelle“: auf aktuelle Preise warten, dann auswählen
+            if (nav.cheap && nav.tab == 0) LaunchedEffect(place.id, cache?.at, load.waitUntil > 0, load.error) { delay(400)
+                val current = cache != null && System.currentTimeMillis() - cache.at < FRESH
+                if (!current && load == Load()) { core.refresh(); return@LaunchedEffect }; if (!current && (load.busy || load.waitUntil > 0)) return@LaunchedEffect
+                nav.cheap = false; if (!current) return@LaunchedEffect // Fehler: Die Karte über der Liste nennt den Grund
+                val hit = list.filter { it.open && it.s.price(set.fuel) != null }.minByOrNull { it.s.price(set.fuel)!! }
+                if (hit != null) { nav.selected = hit.s.id; nav.jump++; nav.focus++ } else core.scope.launch { nav.snack.showSnackbar(tr(if (prices.isEmpty()) S.sc_cheap_none else S.none_filter)) } }
             val list0: @Composable (Modifier, (() -> Unit)?) -> Unit = { m, onMap -> StationList(core, nav, place, list, all, load, now, m, ls, jumped, ordered, low, tabs.takeIf { inList }, onMap, { alarm = true }, { ask = true }) { options = true } }
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 if (beside) Row { val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()

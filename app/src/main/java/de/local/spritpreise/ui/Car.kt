@@ -22,42 +22,53 @@ import de.local.spritpreise.core.*
 import de.local.spritpreise.data.*
 import java.time.*
 import java.time.format.DateTimeFormatter
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.*
 
 /** Reiter „Fahrzeug“ mit Tankbuch */
-@Composable fun CarScreen(core: Core) { val car = core.data.car ?: return; val cs = MaterialTheme.colorScheme
-    var setup by rememberSaveable { mutableStateOf(false) }; var add by rememberSaveable { mutableStateOf(false) }; var edit by rememberSaveable(car.id) { mutableStateOf<Int?>(null) }
-    OnOpened { setup = false; add = false; edit = null }
-    val months = remember(car.fills) { car.months() }; val total = remember(car.fills) { car.total }; val fills = car.fills.asReversed()
+@Composable fun CarScreen(core: Core, nav: de.local.spritpreise.Nav) { val car = core.data.car ?: return; val cs = MaterialTheme.colorScheme
+    var setup by rememberSaveable { mutableStateOf(false) }; var edit by rememberSaveable(car.id) { mutableStateOf<Int?>(null) }
+    OnOpened { setup = false; edit = null }
+    val csv = rememberCsv(core, car) { t -> core.scope.launch { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(t) } }
+    val months = remember(car) { car.months().filter { it.second.liters > 0 || it.second.km > 0 } }; val total = remember(car) { car.total }; val fills = car.fills.asReversed()
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         val side = side(12.dp); var every by rememberSaveable(car.id) { mutableStateOf(false) }; val shown = if (every || months.size <= 4) months.size else 3
         Row(Modifier.padding(horizontal = side - 12.dp).padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text(tr(S.book), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis); Text((if (core.data.vehicles.size > 1 && LocalDensity.current.fontScale <= 1.3f) "" else "${car.name} · ") + "${car.fuel.label} · ${tr(S.per_100, num(car.per100))}", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }; Spacer(Modifier.width(8.dp))
             CarSwitch(core); IconButton({ setup = true }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_edit, tr(S.car_edit, car.name)) } }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(side, 4.dp, side, 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            item("neu") { Button({ add = true }, ButtonDefaults.shapes(), Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 56.dp), colors = buttonColors()) { Ic(R.ic_add); Spacer(Modifier.width(8.dp)); Text(tr(S.fill_add)) } }
+            item("neu") { Button({ nav.fillAt = null; nav.fill = car.id }, ButtonDefaults.shapes(), Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(min = 56.dp), colors = buttonColors()) { Ic(R.ic_add); Spacer(Modifier.width(8.dp)); Text(tr(S.fill_add)) } }
             if (fills.isEmpty()) item("leer") { Hint(tr(S.fill_first)) } else {
+                car.book.missing.firstOrNull()?.let { f -> item("fehlt") { Missing(core, car, f) } }
                 item("gesamt") { Tiles(car, total) }
+                if (car.book.open) item("teil") { Row(Modifier.padding(16.dp, 12.dp)) { Ic(R.ic_info, null, Modifier.size(20.dp), cs.onSurfaceVariant); Spacer(Modifier.width(12.dp)); Note(tr(S.partial_open)) } }
                 val bars = lastMonths(months); if (bars.count { it.second > 0 } > 2) item("verlauf") { Bars(bars) }
-                item("monate") { Section(tr(S.per_month)) }
+                if (months.isNotEmpty()) item("monate") { Section(tr(S.per_month)) }
                 val n = shown + if (shown < months.size) 1 else 0
                 items(shown, { months[it].first.toString() }) { i -> val (m, s) = months[i]; Segment(i, n, Modifier.semantics(mergeDescendants = true) {}) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(month(m), style = MaterialTheme.typography.titleMedium); Note(details(s)) }; if (s.cost > 0) Text(money(s.cost), style = MaterialTheme.typography.titleMedium) } } }
                 if (shown < months.size) item("alle") { Segment(shown, n, onClick = { every = true }) { Row(verticalAlignment = Alignment.CenterVertically) { Text(tr(S.all_months), Modifier.weight(1f), cs.primary); Ic(R.ic_expand_more, tint = cs.primary) } } }
                 item("liste") { Section(tr(S.fills)) }
                 items(fills.size, { fills[it].km }) { i -> FillRow(car, fills[i], i, fills.size, cs.surfaceContainer, Modifier.animateItem()) { edit = fills[i].km } }
             }
+            item("csv") { Section(tr(S.csv)); val n = if (fills.isEmpty()) 1 else 2
+                if (n == 2) Segment(0, n, onClick = csv.first) { Text(tr(S.csv_export)); Note(tr(S.csv_export_text, car.name)) }; Spacer(Modifier.height(2.dp))
+                Segment(n - 1, n, onClick = csv.second) { Text(tr(S.csv_import)); Note(tr(S.csv_import_text)) } }
         }
     }
-    if (setup) VehicleSheet(core, car) { setup = false }
-    if (add) FillDialog(core, car, null) { add = false }
+    if (setup) VehicleSheet(core, nav, car) { setup = false }
     car.fills.firstOrNull { it.km == edit }?.let { FillDialog(core, car, it) { edit = null } }
 }
 /** Die letzten sechs Monate bis zum neuesten Eintrag mit ihren Kosten in Cent, älteste zuerst, auch leere */
-internal fun lastMonths(l: List<Pair<YearMonth, Sums>>): List<Pair<YearMonth, Long>> { val end = l.first().first; val first = maxOf(l.last().first, end.minusMonths(5)); return (0..first.until(end, java.time.temporal.ChronoUnit.MONTHS)).map { first.plusMonths(it) }.map { m -> m to (l.firstOrNull { it.first == m }?.second?.cost ?: 0) } }
+internal fun lastMonths(l: List<Pair<YearMonth, Sums>>): List<Pair<YearMonth, Long>> { if (l.isEmpty()) return emptyList(); val end = l.first().first; val first = maxOf(l.last().first, end.minusMonths(5)); return (0..first.until(end, java.time.temporal.ChronoUnit.MONTHS)).map { first.plusMonths(it) }.map { m -> m to (l.firstOrNull { it.first == m }?.second?.cost ?: 0) } }
 
 /** Kennzahlen als Kacheln: oben der Verbrauch über die ganze Breite, darunter je zwei nebeneinander */
 @Composable private fun Tiles(car: Vehicle, total: Sums) { val cs = MaterialTheme.colorScheme; val t = MaterialTheme.typography
     @Composable fun Tile(label: String, value: String, modifier: Modifier) = Surface(modifier.semantics(mergeDescendants = true) {}, RoundedCornerShape(24.dp), cs.surfaceContainer) { Column(Modifier.padding(16.dp, 12.dp)) { Text(label, color = cs.onSurfaceVariant, style = t.labelLarge); Text(value, style = t.titleLargeEmphasized) } }
-    val use = listOfNotNull(car.latest?.let { S.use_last to it }, car.measured?.takeIf { car.legs.size > 10 }?.let { S.use_ten to it }, total.per100?.let { S.use_all to it })
+    // Vorn steht der Durchschnitt: Einzelne Werte schwanken schon damit, wie voll der Tank jeweils wird
+    val many = car.book.sections.sumOf { it.legs.size } > 10; val use = listOfNotNull(car.measured?.let { (if (many) S.use_ten else S.use_all) to it }, car.latest?.let { S.use_last to it }, total.per100?.takeIf { many }?.let { S.use_all to it })
     val rest = listOfNotNull(total.costPer100?.let { tr(S.cost_100) to money(it) }, total.price?.let { tr(S.price_avg) to tr(S.per_liter, num(it, 3)) }, if (total.cost > 0) tr(S.paid) to money(total.cost) else null, if (total.km > 0) tr(S.distance_driven) to tr(S.km_n, thousands(total.km)) else null)
     BoxWithConstraints { val columns = if (maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.5f) 1 else 2
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -79,38 +90,36 @@ internal fun lastMonths(l: List<Pair<YearMonth, Sums>>): List<Pair<YearMonth, Lo
 @Composable private fun Note(t: String) = Text(t, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 private fun details(s: Sums) = listOfNotNull(if (s.liters > 0) tr(S.liters_l, num(s.liters, 2)) else null, if (s.km > 0) tr(S.km_n, thousands(s.km)) else null, s.per100?.let { tr(S.per_100, num(it)) }).joinToString(" · ")
 
-@Composable fun FillRow(car: Vehicle, f: Fill, i: Int, n: Int, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier, onClick: () -> Unit) { val leg = car.legs.firstOrNull { it.end == f }
+@Composable fun FillRow(car: Vehicle, f: Fill, i: Int, n: Int, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier, onClick: () -> Unit) { val s = car.book.section(f)
+    val use = when { f == car.fills.first() -> tr(S.start_point); f.gap -> tr(S.missed); s != null && s.legs.size > 1 -> tr(S.over_n, num(s.per100), s.legs.size); s != null -> tr(S.per_100, num(s.per100)); f.km in car.book.vague -> tr(S.vague); f.km in car.book.partial -> tr(S.partial); car.lacks(f) -> tr(S.missing_mark); else -> null }
     Segment(i, n, modifier, onClick, color) { Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { Text("${date(f.day)} · ${tr(S.km_n, thousands(f.km))}"); Note(listOfNotNull(if (f.liters > 0) tr(S.liters_l, num(f.liters, 2)) else null, f.price?.let { tr(S.per_liter, num(it, 3)) }, if (leg != null) tr(S.per_100, num(leg.per100)) else tr(if (f.gap && f != car.fills.first()) S.missed else S.start_point)).joinToString(" · ")) }
+        Column(Modifier.weight(1f)) { Text("${date(f.day)} · ${tr(S.km_n, thousands(f.km))}"); Note(listOfNotNull(if (f.liters > 0) tr(S.liters_l, num(f.liters, 2)) else null, f.price?.let { tr(S.per_liter, num(it, 3)) }, use).joinToString(" · ")); f.name?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
         f.cost?.let { Text(money(it), style = MaterialTheme.typography.titleMedium) } } } }
 
-/** Eintrag anlegen oder, mit [old], ändern */
-@Composable fun FillDialog(core: Core, v: Vehicle, old: Fill?, onClose: () -> Unit) { val today = LocalDate.now(BERLIN)
-    var km by rememberSaveable { mutableStateOf(old?.km?.toString().orEmpty()) }; var liters by rememberSaveable { mutableStateOf(old?.liters?.takeIf { it > 0 }?.let { plain(it) }.orEmpty()) }; var cost by rememberSaveable { mutableStateOf(old?.cost?.let { plain(it / 100.0) }.orEmpty()) }
-    var day by rememberSaveable { mutableLongStateOf((old?.day ?: today).toEpochDay()) }; var gap by rememberSaveable { mutableStateOf(old?.gap == true) }; var pick by rememberSaveable { mutableStateOf(false) }; var delete by rememberSaveable { mutableStateOf(false) }
-    var err by rememberSaveable { mutableStateOf<String?>(null) }; var sure by rememberSaveable { mutableStateOf(false) } // Auffälliges wurde schon gemeldet
-    fun changed() { err = null; sure = false }
-    val first = v.fills.none { it != old && it.km < (odometer(km) ?: Int.MAX_VALUE) }
-    val opening = v.fills.all { it == old } || old != null && old == v.fills.first() // Texte und Schalter sollen beim Tippen nicht springen
-    fun save() { val k = odometer(km) ?: return; val d = LocalDate.ofEpochDay(day); val l = if (liters.isBlank()) 0.0 else number(liters) ?: -1.0; val c = if (cost.isBlank()) null else number(cost)?.takeIf { it in 0.0..10_000.0 }
-        if (cost.isNotBlank() && c == null) { err = tr(S.fill_price_bad); return }
-        val at = if (old != null && old.day == d) old.at else if (d == LocalDate.now(BERLIN)) System.currentTimeMillis() else d.atTime(12, 0).atZone(BERLIN).toInstant().toEpochMilli()
-        val f = Fill(at, k, l, c?.let { Math.round(it * 100).toInt() }?.takeIf { it > 0 }, gap && !first)
-        err = v.problem(f, old); if (err != null) return; if (!sure) { err = v.doubt(f, old); if (err != null) { sure = true; return } }
-        core.changeVehicle(v.id) { it.put(f, old) }; onClose() }
-    if (delete) { AlertDialog({ delete = false }, { TextButton({ core.changeVehicle(v.id) { it.copy(fills = it.fills - old!!) }; onClose() }) { Text(tr(S.delete)) } }, dismissButton = { TextButton({ delete = false }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.fill_delete_q)) }, text = { Text(tr(S.fill_delete_text)) }); return }
-    AlertDialog(onClose, { Button({ save() }, enabled = odometer(km) != null && (first || liters.isNotEmpty()), colors = buttonColors()) { Text(tr(if (sure) S.enter_anyway else S.save)) } }, dismissButton = { if (old != null) TextButton({ delete = true }) { Text(tr(S.delete)) }; TextButton(onClose) { Text(tr(S.cancel)) } }, title = { Text(tr(if (old == null) S.fill_add else S.fill_edit)) }, properties = DialogProperties(dismissOnClickOutside = false), text = { val focus = androidx.compose.ui.platform.LocalFocusManager.current; val scroll = rememberScrollState()
-        LaunchedEffect(err) { if (err != null) { focus.clearFocus(); scroll.animateScrollTo(0) } } // Meldung nicht hinter der Tastatur verstecken
-        Column(Modifier.verticalScroll(scroll), Arrangement.spacedBy(8.dp)) {
-        err?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.error) } ?: Note(tr(if (opening) S.fill_first else S.fill_hint))
-        OutlinedTextField(km, { t -> km = t.filter { it.isDigit() || it in ",.٫" }.take(11); changed() }, Modifier.fillMaxWidth(), isError = km.isNotEmpty() && odometer(km) == null, label = { Text(tr(S.odometer)) }, placeholder = v.fills.lastOrNull()?.takeIf { old == null }?.let { { Text("> ${it.km}") } }, suffix = { Text("km") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { @Composable fun Amount(t: String, label: String, unit: String, last: Boolean, modifier: Modifier, set: (String) -> Unit) = OutlinedTextField(t, { x -> set(x.filter { it.isDigit() || it in ",.٫" }.take(7)); changed() }, modifier, label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }, suffix = { Text(unit) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = if (last) ImeAction.Done else ImeAction.Next), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
-            Amount(liters, tr(S.liters_filled), "l", false, Modifier.weight(1f)) { liters = it }; Amount(cost, tr(S.paid), "€", true, Modifier.weight(1f)) { cost = it } }
-        OutlinedButton({ pick = true }) { Text(tr(S.fill_date, date(LocalDate.ofEpochDay(day)))) }
-        if (!opening) Row(Modifier.toggleable(gap, role = Role.Switch) { gap = it; changed() }, verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.fill_gap)); Text(tr(S.fill_gap_text), style = MaterialTheme.typography.bodySmall) }; Switch(gap, null, Modifier.padding(start = 12.dp)) }
-    } })
-    if (pick) { val limit = today.toEpochDay() * DAY; val years = 2000..today.year; val st = rememberDatePickerState(day * DAY, yearRange = years, selectableDates = object : SelectableDates { override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= limit; override fun isSelectableYear(year: Int) = year in years })
-        DatePickerDialog({ pick = false }, { TextButton({ st.selectedDateMillis?.let { day = Math.floorDiv(it, DAY); changed() }; pick = false }) { Text(tr(S.apply)) } }, dismissButton = { TextButton({ pick = false }) { Text(tr(S.cancel)) } }) { DatePicker(st) } }
-}
-/** Zahl für ein Eingabefeld, ohne Tausenderpunkte */
-private fun plain(d: Double) = "%.2f".format(java.util.Locale.ROOT, d).replace('.', point)
+/** Rückfrage, wenn eine Strecke auch mit Teiltankungen nicht aufgeht */
+@Composable private fun Missing(core: Core, car: Vehicle, f: Fill) { val cs = MaterialTheme.colorScheme; val km = f.km - (car.fills.lastOrNull { it.km < f.km }?.km ?: f.km)
+    fun answer(g: (Fill) -> Fill) = core.changeVehicle(car.id) { v -> v.copy(fills = v.fills.map { if (it.km == f.km) g(it) else it }) }
+    Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), RoundedCornerShape(24.dp), cs.tertiaryContainer) { Column(Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp)) { Text(tr(S.fill_missing_q, date(f.day)), style = MaterialTheme.typography.titleMedium); Text(tr(S.fill_missing_why, thousands(km)), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium)
+        FlowRow(Modifier.align(Alignment.End)) { val c = ButtonDefaults.textButtonColors(contentColor = cs.onTertiaryContainer); TextButton({ answer { it.copy(sure = true) } }, colors = c) { Text(tr(S.fill_missing_no)) }; TextButton({ answer { it.copy(gap = true) } }, colors = c) { Text(tr(S.fill_missing_yes)) } } } } }
+
+/** Export und Import des Tankbuchs, liefert die beiden Aktionen */
+@Composable private fun rememberCsv(core: Core, car: Vehicle, say: (String) -> Unit): Pair<() -> Unit, () -> Unit> { val ctx = LocalContext.current; val scope = rememberCoroutineScope(); var pending by rememberSaveable(car.id) { mutableStateOf<String?>(null) }; OnOpened { pending = null }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { u -> if (u != null) scope.launch { say(try { val t = Csv.export(car); withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(u, "wt")!!.use { it.write(t.toByteArray()) } }; tr(S.csv_saved) } catch (e: CancellationException) { throw e } catch (e: Exception) { tr(S.backup_failed, e.message ?: tr(S.err_unknown)) }) } }
+    val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) pending = u.toString() }
+    pending?.let { u -> ImportDialog(core, car, u, say) { pending = null } }
+    val file = "${tr(S.book)}-${car.name.replace(Regex("[^\\p{L}\\p{N}]+"), "-").trim('-')}-${LocalDate.now(BERLIN)}.csv"
+    return Pair({ save.launch(file) }, { load.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream")) }) }
+
+/** Zeigt vor dem Import, was sich ändern würde */
+@Composable private fun ImportDialog(core: Core, car: Vehicle, uri: String, say: (String) -> Unit, onClose: () -> Unit) { val ctx = LocalContext.current; var text by remember { mutableStateOf<String?>(null) }; var err by remember { mutableStateOf<String?>(null) }; var twins by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(uri) { try { text = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(Uri.parse(uri))!!.use { s -> s.bytes(1_000_000) } }?.let(Csv::decode); if (text == null) err = tr(S.csv_big) } catch (e: CancellationException) { throw e } catch (e: Exception) { err = tr(S.file_failed, e.message ?: tr(S.err_unknown)) } }
+    val all by produceState<Any?>(null, text, car, twins) { value = text?.let { t -> withContext(Dispatchers.Default) { Csv.read(t, car, twins) ?: false } } }; val r = all as? Csv.Import; val fail = err ?: if (all == false) tr(S.csv_unknown) else null
+    AlertDialog(onClose, { if (r != null && r.new > 0) Button({ core.changeVehicle(car.id) { r.vehicle }; say(tr(S.csv_done, r.new)); onClose() }, colors = buttonColors()) { Text(tr(S.csv_do, r.new)) } }, dismissButton = { TextButton(onClose) { Text(tr(if (r == null || r.new > 0) S.cancel else S.done)) } }, title = { Text(tr(S.csv_to, car.name)) }, text = { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        if (fail != null) Text(fail, color = MaterialTheme.colorScheme.error) else if (r == null) LoadingIndicator(Modifier.align(Alignment.CenterHorizontally)) else {
+            @Composable fun Lines(l: List<String>) { Column(Modifier.padding(start = 12.dp)) { l.take(20).forEach { Note(it) }; if (l.size > 20) Note(tr(S.csv_more, l.size - 20)) } }
+            fun short(f: Fill) = listOfNotNull(date(f.day), tr(S.liters_l, num(f.liters, 2)), f.cost?.let { money(it) }).joinToString(", ")
+            Text(tr(S.csv_new, r.new), style = MaterialTheme.typography.titleMedium); if (r.new == 0) Note(tr(S.csv_nothing)); if (r.same > 0) Text(tr(S.csv_same, r.same))
+            if (r.differs.isNotEmpty()) { Text(tr(S.csv_differs, r.differs.size)); Lines(r.differs.map { tr(S.csv_differs_line, thousands(it.old.km), short(it.old), short(it.new)) }) }
+            if (r.twins.isNotEmpty() || twins) { if (r.twins.isNotEmpty()) { Text(tr(S.csv_twins, r.twins.size)); Lines(r.twins.map { "${tr(S.km_n, thousands(it.km))}: ${short(it)}" }) }
+                Row(Modifier.toggleable(twins, role = Role.Switch) { twins = it }, verticalAlignment = Alignment.CenterVertically) { Text(tr(S.csv_twins_text), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(twins, null, Modifier.padding(start = 12.dp)) } }
+            if (r.bad.isNotEmpty()) { Text(tr(S.csv_bad, r.bad.size)); Lines(r.bad.map { tr(S.csv_bad_line, it.line, it.reason) }) } } } }) }

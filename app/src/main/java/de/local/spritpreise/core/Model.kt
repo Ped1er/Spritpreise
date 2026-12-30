@@ -75,6 +75,8 @@ data class Settings(
     val showLacking: Boolean = false,
     /** Hinweis „Schließt in …“ so viele Minuten vorher, 0 = aus */
     val closingSoon: Int = 30,
+    /** Shortcuts am App-Symbol in dieser Reihenfolge, siehe [Shortcut] */
+    val shortcuts: List<String> = Shortcut.DEFAULT,
     /** Ruhezeit für Alarme, Minuten ab Mitternacht */
     val quiet: Boolean = false, val quietFrom: Int = 22 * 60, val quietTo: Int = 7 * 60,
 ) {
@@ -85,21 +87,23 @@ private val PLAUSIBLE = 1.0..60.0
 const val MAX_FILL = 500.0
 /** Eintrag im Tankbuch mit Gesamtkilometerstand; der Kilometerstand ist je Fahrzeug eindeutig und ordnet die Einträge */
 @Serializable data class Fill(val at: Long, val km: Int, /** beim ersten Eintrag auch 0 */ val liters: Double, /** bezahlter Betrag in Cent */ val cost: Int? = null,
-    /** Davor fehlt eine Tankfüllung: Die Strecke bis hierher zählt nicht für den Verbrauch */ val gap: Boolean = false) {
+    /** Davor fehlt eine Tankfüllung: Die Strecke bis hierher zählt nicht für den Verbrauch */ val gap: Boolean = false,
+    /** ID und Name der Tankstelle; ohne ID selbst eingetragen */ val station: String? = null, val name: String? = null,
+    /** Der Nutzer hat bestätigt, dass davor keine Tankfüllung fehlt */ val sure: Boolean = false) {
     val day: LocalDate get() = Instant.ofEpochMilli(at).atZone(BERLIN).toLocalDate()
     /** Euro je Liter */
     val price get() = cost?.takeIf { liters > 0 }?.let { it / 100.0 / liters }
 }
 /** Strecke zwischen zwei Einträgen, verbraucht wurde die Menge von [end] */
 class Leg(val start: Fill, val end: Fill) { val km = end.km - start.km; val per100 = end.liters * 100 / km }
-/** Zusammenfassung mehrerer Einträge und der Strecken, die mit ihnen enden. Gefahren ist auch die Strecke mit vergessener Tankfüllung, für den Verbrauch zählt sie nicht. */
-class Sums(fills: List<Fill>, all: List<Leg>) {
-    private val legs = all.filter { !it.end.gap }; private val known = legs.sumOf { it.km }
+/** Zusammenfassung mehrerer Einträge, der Strecken [all] und der ausgewerteten Abschnitte, die mit ihnen enden. Für den Verbrauch zählen nur die Abschnitte. */
+class Sums(fills: List<Fill>, all: List<Leg>, sections: List<Section>) {
+    private val known = sections.sumOf { it.km }
     val cost = fills.sumOf { (it.cost ?: 0).toLong() }; val liters = fills.sumOf { it.liters }; val km = all.sumOf { it.km }
-    val per100 = if (known > 0) legs.sumOf { it.end.liters } * 100 / known else null
+    val per100 = if (known > 0) sections.sumOf { it.liters } * 100 / known else null
     /** Durchschnitt in Euro je Liter und Kosten in Cent je 100 km, nur aus Einträgen mit Betrag */
-    val price = fills.filter { it.price != null }.let { l -> if (l.isEmpty()) null else l.sumOf { it.cost!! } / 100.0 / l.sumOf { it.liters } }
-    val costPer100 = legs.filter { it.end.cost != null }.let { l -> if (l.isEmpty()) null else l.sumOf { it.end.cost!!.toLong() } * 100.0 / l.sumOf { it.km } }
+    val price = fills.filter { it.price != null }.let { l -> if (l.isEmpty()) null else l.sumOf { it.cost!!.toLong() } / 100.0 / l.sumOf { it.liters } }
+    val costPer100 = sections.filter { s -> s.legs.all { it.end.cost != null } }.let { l -> if (l.isEmpty()) null else l.sumOf { s -> s.legs.sumOf { it.end.cost!!.toLong() } } * 100.0 / l.sumOf { it.km } }
 }
 
 @Serializable
@@ -110,17 +114,33 @@ data class Vehicle(
     val auto: Boolean = false, val fills: List<Fill> = emptyList(),
 ) {
     private val all get() = fills.zipWithNext { a, b -> Leg(a, b) }
-    val legs get() = all.filter { !it.end.gap }
-    /** Verbrauch über die letzten zehn Strecken */
-    val measured: Double? get() = Sums(emptyList(), legs.takeLast(10)).per100?.takeIf { it in PLAUSIBLE }
-    /** Verbrauch seit der vorletzten Tankfüllung, null = unbekannt, z. B. weil davor eine fehlt */
-    val latest get() = legs.lastOrNull()?.takeIf { it.end == fills.last() }?.per100
+    /** Auswertung mit automatisch erkannten Teiltankungen */
+    val book by lazy { Book(fills, consumption, liters) }
+    /** die jüngsten Abschnitte mit zusammen wenigstens zehn Tankfüllungen */
+    private val recent get() = book.sections.asReversed().let { l -> var n = 0; l.takeWhile { s -> (n < 10).also { n += s.legs.size } } }
+    /** Verbrauch über die letzten zehn Tankfüllungen */
+    val measured: Double? get() = Sums(emptyList(), emptyList(), recent).per100?.takeIf { it in PLAUSIBLE }
+    /** So viele Tankfüllungen stecken in [measured] */
+    val counted get() = recent.sumOf { it.legs.size }
+    /** Verbrauch bis zur letzten Tankfüllung, null = unbekannt, z. B. nach einer Teiltankung oder weil davor eine fehlt */
+    val latest get() = fills.lastOrNull()?.let { book.section(it) }?.per100
     val per100 get() = if (auto) measured ?: consumption else consumption
-    val total get() = Sums(fills, all)
+    val total get() = Sums(fills, all, book.sections)
+    /** übliche Strecke zwischen zwei Tankfüllungen, nur zur Orientierung beim Eintragen */
+    val usualKm get() = all.filter { !it.end.gap }.takeLast(9).map { it.km }.sorted().let { if (it.size < 2) null else it[it.size / 2] }
     /** neueste zuerst */
-    fun months(): List<Pair<YearMonth, Sums>> { val l = all.groupBy { YearMonth.from(it.end.day) }; return fills.groupBy { YearMonth.from(it.day) }.map { (m, f) -> m to Sums(f, l[m].orEmpty()) }.sortedByDescending { it.first } }
+    fun months(): List<Pair<YearMonth, Sums>> { val l = all.groupBy { YearMonth.from(it.end.day) }; val s = book.sections.groupBy { YearMonth.from(it.end.day) }; return fills.groupBy { YearMonth.from(it.day) }.map { (m, f) -> m to Sums(f, l[m].orEmpty(), s[m].orEmpty()) }.sortedByDescending { it.first } }
     /** [old]: bisheriger Eintrag, den [f] ersetzt */
     fun put(f: Fill, old: Fill?) = copy(fills = (fills.filter { it != old && it.km != f.km } + f).sortedBy { it.km })
+    /** Eintrag speichern und die Angaben beim folgenden anpassen: Ein nachgetragener ist vermutlich der bisher vergessene */
+    fun enter(f: Fill, old: Fill?) = put(f, old).follow(this, f).let { v -> if (old != null) v else v.copy(fills = v.fills.mapIndexed { i, x -> if (i > 0 && v.fills[i - 1].km == f.km) x.copy(gap = false) else x }) }
+    /** Eintrag löschen; was davor fehlte, fehlt danach vor dem folgenden */
+    fun without(f: Fill): Vehicle { val i = fills.indexOf(f); return copy(fills = (fills - f).mapIndexed { n, x -> if (n == i) x.copy(gap = i > 0 && (x.gap || f.gap)) else x }).follow(this, null) }
+    /** „Davor fehlt nichts“ gilt nur, solange davor noch derselbe Eintrag steht */
+    private fun follow(was: Vehicle, new: Fill?): Vehicle {
+        fun before(l: List<Fill>) = l.zipWithNext { x, y -> y.km to x.km }.toMap()
+        val a = before(was.fills); val b = before(fills)
+        return copy(fills = fills.map { if (it.sure && it.km != new?.km && a[it.km] != b[it.km]) it.copy(sure = false) else it }) }
     private fun around(f: Fill, old: Fill?) = fills.filter { it != old }.let { l -> l.lastOrNull { it.km < f.km } to l.firstOrNull { it.km > f.km } }
     /** Was gegen den Eintrag spricht, null = nichts */
     fun problem(f: Fill, old: Fill? = null): String? { val (before, after) = around(f, old)
@@ -128,10 +148,13 @@ data class Vehicle(
         if (before != null && before.day > f.day || after != null && after.day < f.day) return tr(S.fill_order)
         if (before == null && after != null && after.liters <= 0) return tr(S.fill_start_liters, thousands(after.km)) // wird vom Startpunkt zur gewöhnlichen Tankfüllung
         return if (f.liters < 0 || f.liters > MAX_FILL || f.liters == 0.0 && (before != null || f.cost != null)) tr(S.car_problem_liters) else null }
-    /** Auffälliges: Tippfehler oder Teilbetankung, das weiß nur der Nutzer */
-    fun doubt(f: Fill, old: Fill? = null): String? { val (before, after) = around(f, old) // auch die Strecke danach ändert sich
-        val use = listOfNotNull(before?.takeIf { !f.gap }?.let { Leg(it, f).per100 }, after?.takeIf { !it.gap }?.let { Leg(f, it).per100 }).firstOrNull { it !in PLAUSIBLE }
-        return listOfNotNull(use?.let { tr(S.car_problem_use, num(it)) }, f.price?.takeIf { it !in .5..5.0 }?.let { tr(S.fill_price_odd, num(it, 3)) }).joinToString(" ").ifEmpty { null } }
+    /** Auffälliges, das nur der Nutzer klären kann. Teiltankungen sind in Ordnung, solange die Mengen möglich sind. */
+    fun doubt(f: Fill, old: Fill? = null): String? { val (before, after) = around(f, old); val v = put(f.copy(sure = false), old) // auch die Strecke danach ändert sich
+        val much = listOfNotNull(before?.takeIf { !f.gap }?.let { Leg(it, f) }, after?.takeIf { !it.gap }?.let { Leg(f, it) }).firstOrNull { it.per100 !in PLAUSIBLE && v.book.tooMuch(it.end) }
+        return listOfNotNull(much?.let { tr(S.car_problem_use, num(it.per100)) }, if (v.lacks(f)) tr(S.fill_missing_text, num(f.liters, 2), thousands(f.km - before!!.km)) else null,
+            f.price?.takeIf { it !in .5..5.0 }?.let { tr(S.fill_price_odd, num(it, 3)) }).joinToString(" ").ifEmpty { null } }
+    /** Fehlt vor [f] vermutlich eine Tankfüllung? */
+    fun lacks(f: Fill) = book.missing.any { it.km == f.km }
 }
 fun money(cents: Number) = "%,.2f €".format(loc, cents.toDouble() / 100)
 fun date(d: LocalDate): String = d.format(java.time.format.DateTimeFormatter.ofPattern(if (point == ',') "dd.MM.yyyy" else "d MMM yyyy", loc))
@@ -236,3 +259,12 @@ fun Alarm.check(price: Int?): Pair<Alarm, Boolean> = when {
     armed -> copy(armed = false) to true
     else -> this to false
 }
+
+/** So ungenau (in Metern) darf der Standort höchstens sein, um eine Tankstelle automatisch einzutragen */
+const val PRECISE = 50
+/**
+ * Steht man sicher an der nächsten Tankstelle? [near]: Entfernungen in Metern, nächste zuerst; [accuracy]: Ungenauigkeit des Standorts.
+ * Liegt der Standort um [accuracy] daneben, verschiebt sich der Abstand zweier Tankstellen um bis zu das Doppelte. Selbst dann muss die nächste die nächste bleiben.
+ */
+fun unmistakable(near: List<Double>, accuracy: Double): Boolean { val d = near.firstOrNull() ?: return false
+    return accuracy <= PRECISE && d <= 120 && d + accuracy <= 150 && (near.size < 2 || near[1] - d > maxOf(30.0, 2 * accuracy)) }

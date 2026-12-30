@@ -18,9 +18,34 @@ class DeviceTest {
     private val clock get() = android.os.SystemClock.elapsedRealtime()
     /** Limit leeren und mit [n] Anfragen belegen, die [ago] ms her sind */
     private fun gate(n: Int, ago: Long = 0) { Api.gate = RateGate(List(n) { clock - ago }).apply { strict = ctx.core.data.settings.strict } }
+    /** Eine Tankstelle wird nur bei genauem Standort automatisch erkannt. Mit künstlichen Positionen, ohne Netz */
+    @Test fun standort() = runBlocking(Dispatchers.Main) {
+        suspend fun shell(c: String) = withContext(Dispatchers.IO) { auto.executeShellCommand(c).let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { s -> s.readBytes() } } }
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION; auto.grantRuntimePermission(ctx.packageName, android.Manifest.permission.ACCESS_COARSE_LOCATION); auto.grantRuntimePermission(ctx.packageName, fine)
+        shell("appops set ${ctx.packageName} android:mock_location allow"); shell("settings put secure location_mode 3")
+        val core = ctx.core; core.update { AppData() }; core.changeKey(DEMO_KEY); core.settings { it.copy(auto = false) }
+        shell("am start -W -n ${ctx.packageName}/de.local.spritpreise.MainActivity") // nur sichtbar bekommt die App einen Standort
+        val m = ctx.getSystemService(android.location.LocationManager::class.java); val all = listOf("gps", "network", "fused").filter { it in m.allProviders }
+        all.forEach { p -> runCatching { m.removeTestProvider(p) }; m.addTestProvider(p, false, false, false, false, false, false, false, 1, 1); m.setTestProviderEnabled(p, true) }
+        /** [acc] = null: Gerät nennt keine Genauigkeit; [age]: Alter der Position in s; [then]: Genauigkeit nach einer Sekunde */
+        suspend fun at(lat: Double, acc: Float?, age: Long = 0, then: Float? = acc): Core.Here? = coroutineScope { val begin = clock; val feed = launch { while (true) { val a = if (clock - begin > 1000) then else acc; all.forEach { p -> runCatching { m.setTestProviderLocation(p, android.location.Location(p).apply { latitude = lat; longitude = 13.4; if (a != null) accuracy = a; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() - age * 1_000_000_000 }) } }; delay(200) } }
+            delay(500); try { core.here(3000) } finally { feed.cancel() } }
+        fun s(id: String, lat: Double) = Station(id, id, lat = lat, lng = 13.4, e10 = 1700, isOpen = true, at = System.currentTimeMillis())
+        fun known(vararg l: Station) { core.caches["test"] = PlaceCache(System.currentTimeMillis(), 52.5, 13.4, 5, l.toList()) }
+        try { val far = s("b", 52.5020) // 222 m
+            known(s("a", 52.5001), far)
+            assertEquals("a", at(52.5, 8f)?.at?.id)
+            all.forEach { m.removeTestProvider(it) }; delay(200); all.forEach { p -> m.addTestProvider(p, false, false, false, false, false, false, false, 1, 1); m.setTestProviderEnabled(p, true) }
+            assertNull("50 s alt", at(52.5, 8f, 50)?.at); assertNull("ohne Genauigkeit", at(52.5, null)?.at); assertEquals("wird genauer", "a", at(52.5, 80f, then = 8f)?.at?.id); delay(11_000)
+            assertNull("80 m ungenau", at(52.5, 80f)?.at); assertNull("2 km ungenau", at(52.5, 2000f)?.at)
+            assertNull("zu weit weg", at(52.4980, 8f)?.at)
+            known(s("a", 52.5001), s("b", 52.5004)); assertNull("zwei nebeneinander", at(52.5, 20f)?.at)
+            known(s("a", 52.5001)); core.caches.remove("test"); core.update { it.copy(favs = listOf(s("a", 52.5001))) }; assertNull("Umgebung unbekannt", at(52.5, 8f)?.at)
+        } finally { all.forEach { runCatching { m.removeTestProvider(it) } }; shell("appops set ${ctx.packageName} android:mock_location default"); core.caches.remove("test"); core.update { AppData() }; core.changeKey("") }
+    }
     @Test fun ablauf() = runBlocking(Dispatchers.Main) {
         if (android.os.Build.VERSION.SDK_INT >= 33) auto.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
-        val core = ctx.core; core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(background = 1) }
+        val core = ctx.core; core.update { AppData() }; core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(background = 1) }
         val now = System.currentTimeMillis(); val id = "474e5046-deaf-4f9b-9a32-9797b778f047"
         fun s(p: Int, open: Boolean = true) = Station(id, "Test", "Testmarke", lat = 52.5, lng = 13.4, e10 = p, isOpen = open, at = now)
         val nm = ctx.getSystemService(NotificationManager::class.java); nm.cancelAll()
@@ -109,6 +134,12 @@ class DeviceTest {
         val old = full.replace(Regex(""","(cost|gap|carTab|origin)":(null|true|false|\d+)"""), ""); assertTrue(listOf("cost", "gap", "carTab", "origin").none { "\"$it\"" in old }); core.restore(old); assertEquals(5.0, core.data.per100, .001); assertTrue(core.data.carTab)
         core.settings { it.copy(start = 3, sort = Sort.TOTAL, origin = Origin("Zuhause", 52.5, 13.4)) }; val new = core.backup(); core.update { AppData() }; core.restore(new); assertEquals(3, core.data.home); assertEquals("Zuhause", core.origin(null)!!.label); assertEquals(Sort.TOTAL, core.view.sort)
         assertTrue(bad(new.replace("\"lat\":52.5,\"lng\":13.4,\"gps\"", "\"lat\":152.5,\"lng\":13.4,\"gps\"")))
+        // Seit 1.9: Tankstelle und Bestätigung je Eintrag sowie die gewählten Shortcuts, in der Sicherung und am App-Symbol
+        core.changeVehicle(core.data.car!!.id) { it.copy(fills = listOf(Fill(1, 1000, 0.0), Fill(2, 1500, 25.0, 4500, station = id, name = "Test", sure = true))) }; core.settings { it.copy(shortcuts = listOf("cheap", "fill")) }
+        val s9 = core.backup(); val before = core.data.car!!.fills; core.update { AppData() }; core.restore(s9); assertEquals(before, core.data.car!!.fills); assertEquals(listOf("cheap", "fill"), core.data.settings.shortcuts)
+        val sm = ctx.getSystemService(android.content.pm.ShortcutManager::class.java); fun shown() = sm.dynamicShortcuts.sortedBy { it.rank }.map { it.id }
+        delay(500); assertEquals(listOf("cheap", "fill"), shown()); core.settings { it.copy(shortcuts = listOf("favs", "book", "weg")) }; delay(500); assertEquals(listOf("favs", "book"), shown())
+        core.settings { it.copy(shortcuts = emptyList()) }; delay(500); assertEquals(emptyList<String>(), shown())
         core.setWidget(7, null, Fuel.DIESEL); assertEquals(Fuel.DIESEL, Core(ctx).widgetFuels[7]); core.setWidget(7, null, null); assertNull(Core(ctx).widgetFuels[7])
         core.update { AppData() }; core.changeKey("")
     }

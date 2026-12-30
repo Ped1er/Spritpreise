@@ -111,8 +111,9 @@ class RateGate(saved: List<Long> = emptyList(), private val save: (List<Long>) -
 }
 
 /** Text bis zu einer Größe, die nie den Arbeitsspeicher sprengt; null, wenn es mehr ist */
-fun java.io.InputStream.text(max: Int = 20_000_000): String? { val out = java.io.ByteArrayOutputStream(); val b = ByteArray(16_384)
-    while (true) { val n = read(b); if (n < 0) return out.toString("UTF-8"); if (out.size() + n > max) return null; out.write(b, 0, n) } }
+fun java.io.InputStream.text(max: Int = 20_000_000): String? = bytes(max)?.toString(Charsets.UTF_8)
+fun java.io.InputStream.bytes(max: Int): ByteArray? { val out = java.io.ByteArrayOutputStream(); val b = ByteArray(16_384)
+    while (true) { val n = read(b); if (n < 0) return out.toByteArray(); if (out.size() + n > max) return null; out.write(b, 0, n) } }
 
 object Api {
     private const val BASE = "https://creativecommons.tankerkoenig.de/json/"

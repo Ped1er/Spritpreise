@@ -68,7 +68,7 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
                 Page.entries.forEachIndexed { i, p -> Segment(i, Page.entries.size, onClick = { nav.page = p }) { Row(verticalAlignment = Alignment.CenterVertically) { Surface(Modifier.size(40.dp), CircleShape, MaterialTheme.colorScheme.secondaryContainer) { Box(contentAlignment = Alignment.Center) { Ic(p.icon, null, Modifier.size(22.dp)) } }; Spacer(Modifier.width(16.dp))
                     Column { Text(tr(p.title), style = MaterialTheme.typography.titleMedium); Sub(if (p == Page.CARS) (core.data.car?.let { "${it.name} · " } ?: "") + "${core.data.fuel.label} · ${tr(S.per_100, num(core.data.per100))}" else tr(p.text)) } } } }
             } else { Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) { IconButton({ nav.page = null }, modifier = Modifier.offset(x = (-8).dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_arrow_back, tr(S.back)) }; Text(tr(page.title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized) }
-                when (page) { Page.PRICES -> PricesPage(core, nav); Page.ALARMS -> AlarmsPage(core); Page.CARS -> CarsPage(core); Page.LOOK -> LookPage(core); Page.WIDGETS -> WidgetsPage(core); Page.DATA -> DataPage(core, ::say) } }
+                when (page) { Page.PRICES -> PricesPage(core, nav); Page.ALARMS -> AlarmsPage(core); Page.CARS -> CarsPage(core, nav); Page.LOOK -> LookPage(core); Page.WIDGETS -> WidgetsPage(core); Page.DATA -> DataPage(core, ::say) } }
         } } }
     if (nav.keyEdit) ModalBottomSheet({ nav.keyEdit = false }, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp)) { Text(tr(S.key_edit), Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized); KeyField(core) { nav.keyEdit = false; say(tr(S.key_saved)) }; TextButton({ open(ctx, SIGNUP) }, Modifier.fillMaxWidth()) { Text(tr(S.key_get)) } } }
 }
@@ -96,7 +96,7 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 @Composable private fun Tank(liters: Int, set: (Int) -> Unit) = Stepper(tr(S.tank), tr(S.liters_n, liters), { set((liters - 5).coerceAtLeast(5)) }) { set((liters + 5).coerceAtMost(200)) }
 @Composable private fun Use(per100: Double, set: (Double) -> Unit) { val v = Math.round(per100 * 10); Stepper(tr(S.use), tr(S.per_100, num(per100)), { set(((v - 1) / 10.0).coerceAtLeast(2.0)) }) { set(((v + 1) / 10.0).coerceAtMost(30.0)) } }
 
-@Composable private fun CarsPage(core: Core) { val d = core.data; val set = d.settings; val cs = MaterialTheme.colorScheme; var edit by rememberSaveable { mutableStateOf<String?>(null) }; OnOpened { edit = null }
+@Composable private fun CarsPage(core: Core, nav: Nav) { val d = core.data; val set = d.settings; val cs = MaterialTheme.colorScheme; var edit by rememberSaveable { mutableStateOf<String?>(null) }; OnOpened { edit = null }
     val n0 = if (set.vehicles) 2 else 1; Toggle(0, n0, tr(S.cars), tr(if (set.vehicles) S.cars_on else S.cars_off), set.vehicles) { core.useVehicles(it) }
     if (set.vehicles) Toggle(1, 2, tr(S.book), tr(S.book_text), set.carTab) { on -> core.settings { it.copy(carTab = on) } }
     if (!set.vehicles) { Section(tr(S.values))
@@ -109,11 +109,11 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
         Segment(n - 1, n, onClick = { edit = core.addVehicle() }) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_add); Spacer(Modifier.width(16.dp)); Text(tr(S.car_add)) } }
         Sub(tr(S.cars_note), Modifier.padding(8.dp, 12.dp))
     }
-    d.vehicles.firstOrNull { it.id == edit }?.let { VehicleSheet(core, it) { edit = null } }
+    d.vehicles.firstOrNull { it.id == edit }?.let { VehicleSheet(core, nav, it) { edit = null } }
 }
 
 /** Änderungen gelten sofort */
-@Composable fun VehicleSheet(core: Core, v: Vehicle, onClose: () -> Unit) = ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(true)) {
+@Composable fun VehicleSheet(core: Core, nav: Nav, v: Vehicle, onClose: () -> Unit) = ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(true)) {
     val high = MaterialTheme.colorScheme.surfaceContainerHigh; var name by rememberSaveable { mutableStateOf(v.name) }; var ask by rememberSaveable { mutableStateOf(false) }
     fun change(f: (Vehicle) -> Vehicle) = core.changeVehicle(v.id, f)
     Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), Arrangement.spacedBy(2.dp)) {
@@ -122,19 +122,18 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
         Segment(0, 3, color = high) { Text(tr(S.fuel), Modifier.padding(bottom = 8.dp)); Choice(Fuel.entries, v.fuel, { it.label }, Modifier.fillMaxWidth(), tr(S.fuel), { it.short }) { f -> change { it.copy(fuel = f) } } }
         Segment(1, 3, color = high) { Tank(v.liters) { l -> change { it.copy(liters = l) } } }
         Segment(2, 3, color = high) { Text(tr(S.use), Modifier.padding(bottom = 8.dp)); Choice(listOf(false, true), v.auto, { tr(if (it) S.use_auto else S.use_manual) }, Modifier.fillMaxWidth(), tr(S.use)) { a -> change { it.copy(auto = a) } }
-            Spacer(Modifier.height(12.dp)); if (!v.auto) Use(v.consumption) { u -> change { it.copy(consumption = u) } } else Fills(core, v) }
+            Spacer(Modifier.height(12.dp)); if (!v.auto) Use(v.consumption) { u -> change { it.copy(consumption = u) } } else Fills(core, nav, v, onClose) }
         TextButton({ ask = true }, Modifier.padding(top = 8.dp)) { Ic(R.ic_delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.car_delete)) }
     }
     if (ask) Confirm(tr(S.car_delete_q, v.name), tr(S.car_delete_text), tr(S.delete), { ask = false }) { onClose(); core.removeVehicle(v.id) }
 }
 
 /** Berechneter Verbrauch mit den letzten Einträgen des Tankbuchs */
-@Composable private fun Fills(core: Core, v: Vehicle) { val m = v.measured; var add by rememberSaveable { mutableStateOf(false) }; var edit by rememberSaveable { mutableStateOf<Int?>(null) }
-    if (m != null) Text(tr(S.use_result, num(m), v.legs.size.coerceAtMost(10)), Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.titleMedium) else Sub(tr(S.use_until, num(v.consumption)), Modifier.padding(bottom = 8.dp))
+@Composable private fun Fills(core: Core, nav: Nav, v: Vehicle, onLeave: () -> Unit) { val m = v.measured; if (m != null && v.book.open) Sub(tr(S.partial_open), Modifier.padding(bottom = 8.dp)); var edit by rememberSaveable { mutableStateOf<Int?>(null) }
+    if (m != null) Text(tr(S.use_result, num(m), v.counted), Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.titleMedium) else Sub(tr(S.use_until, num(v.consumption)), Modifier.padding(bottom = 8.dp))
     if (v.fills.isEmpty()) Sub(tr(S.fill_first))
-    Button({ add = true }, ButtonDefaults.shapes(), Modifier.padding(vertical = 8.dp), colors = buttonColors()) { Text(tr(S.fill_add)) }
+    Button({ onLeave(); nav.fillAt = null; nav.fill = v.id }, ButtonDefaults.shapes(), Modifier.padding(vertical = 8.dp), colors = buttonColors()) { Text(tr(S.fill_add)) }
     val l = (if (core.data.carTab) v.fills.takeLast(3) else v.fills).asReversed(); l.forEachIndexed { i, f -> FillRow(v, f, i, l.size, MaterialTheme.colorScheme.surfaceContainerLow, Modifier.padding(bottom = 2.dp)) { edit = f.km } }
-    if (add) FillDialog(core, v, null) { add = false }
     v.fills.firstOrNull { it.km == edit }?.let { FillDialog(core, v, it) { edit = null } }
 }
 
@@ -154,8 +153,23 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 
 @Composable private fun WidgetsPage(core: Core) { val set = core.data.settings
     Segment(0, 1) { Text(tr(S.backdrop)); Sub(tr(when (set.widgets) { Backdrop.FULL -> S.backdrop_full; Backdrop.TINT -> S.backdrop_tint; Backdrop.CLEAR -> S.backdrop_clear }), Modifier.padding(bottom = 8.dp)); Choice(Backdrop.entries, set.widgets, { it.label }, Modifier.fillMaxWidth(), tr(S.backdrop)) { b -> core.settings { it.copy(widgets = b) } } }
-    Hint(tr(S.widgets_how))
+    Hint(tr(S.widgets_how)); Shortcuts(core)
 }
+
+/** Auswahl und Reihenfolge der Shortcuts am App-Symbol */
+@Composable private fun Shortcuts(core: Core) { val high = MaterialTheme.colorScheme.onSurfaceVariant; val on = Shortcut.chosen(core.data); val off = Shortcut.all(core.data).filter { a -> on.none { it.key == a.key } }
+    // Gewähltes, das es gerade nicht gibt (z. B. bei ausgeschalteten Fahrzeugen), bleibt gemerkt
+    fun save(l: List<String>) = core.settings { s -> s.copy(shortcuts = l + s.shortcuts.filter { k -> on.none { it.key == k } && k !in l }) }
+    Section(tr(S.sc)); Sub(tr(S.sc_text), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 12.dp))
+    if (on.isEmpty()) Segment(0, 1) { Sub(tr(S.sc_none)) }
+    on.forEachIndexed { i, x -> key(x.key) { Segment(i, on.size) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(shortcutIcon(x.kind)); Spacer(Modifier.width(16.dp)); Text(x.label, Modifier.weight(1f)); var menu by remember { mutableStateOf(false) }
+        fun move(by: Int) { menu = false; save(on.map { it.key }.toMutableList().apply { add(i + by, removeAt(i)) }) }
+        Box { IconButton({ menu = true }) { Ic(R.ic_more_vert, tr(S.options_of, x.label)) }; DropdownMenu(menu, { menu = false }) {
+            if (i > 0) DropdownMenuItem({ Text(tr(S.forward)) }, { move(-1) }, leadingIcon = { Ic(R.ic_arrow_upward) }); if (i < on.lastIndex) DropdownMenuItem({ Text(tr(S.backward)) }, { move(1) }, leadingIcon = { Ic(R.ic_arrow_downward) })
+            DropdownMenuItem({ Text(tr(S.remove)) }, { menu = false; core.settings { s -> s.copy(shortcuts = s.shortcuts - x.key) } }, leadingIcon = { Ic(R.ic_delete) }) } } } } } }
+    if (off.isNotEmpty()) { Section(tr(S.sc_more)); off.forEachIndexed { i, x -> key(x.key) { val add = tr(S.sc_add, x.label); Segment(i, off.size, Modifier.semantics { onClick(add) { save(on.map { it.key } + x.key); true } }, { save(on.map { it.key } + x.key) }) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(shortcutIcon(x.kind), tint = high); Spacer(Modifier.width(16.dp)); Text(x.label, Modifier.weight(1f)); Ic(R.ic_add) } } } } }
+}
+fun shortcutIcon(k: Shortcut.Kind) = when (k) { Shortcut.Kind.FILL -> R.ic_add; Shortcut.Kind.FAVS -> R.ic_star_fill; Shortcut.Kind.HERE -> R.ic_my_location; Shortcut.Kind.BOOK -> R.ic_directions_car; Shortcut.Kind.CHEAP -> R.ic_arrow_downward; Shortcut.Kind.SEARCH -> R.ic_search; Shortcut.Kind.PLACE -> R.ic_location_on; Shortcut.Kind.STATION -> R.ic_local_gas_station }
 
 @Composable private fun DataPage(core: Core, say: (String) -> Unit) { val ctx = LocalContext.current; val scope = rememberCoroutineScope(); var pending by rememberSaveable { mutableStateOf<String?>(null) }; OnOpened { pending = null }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { u -> if (u != null) scope.launch { say(try { val t = core.backup(); withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(u, "wt")!!.use { it.write(t.toByteArray()) } }; tr(S.backup_saved) } catch (e: Exception) { tr(S.backup_failed, e.message ?: tr(S.err_unknown)) }) } }

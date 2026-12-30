@@ -113,6 +113,7 @@ class Core(private val ctx: Context) {
         val old = data; val new = f(old); if (new == old) return
         data = new; write("app", AppData.serializer(), new)
         if (new.fuel != old.fuel || new.car?.id != old.car?.id) picked = null
+        publishShortcuts(ctx, new)
         if (new.settings.strict != old.settings.strict) { Api.gate.strict = new.settings.strict; forced.clear(); start() } // Wartezeiten neu berechnen
         if (new.settings.background != old.settings.background || new.favs.isEmpty() != old.favs.isEmpty() || new.placeAlarms.keys != old.placeAlarms.keys || new.places.size != old.places.size) Refresh.schedule(ctx, this)
         if (new.favs != old.favs || new.names != old.names || new.settings != old.settings || new.fuel != old.fuel || new.hours != old.hours || widgets.isNotEmpty() && (new.places != old.places || new.hidden != old.hidden)) scope.launch { runCatching { refreshWidget(ctx) } }
@@ -123,7 +124,7 @@ class Core(private val ctx: Context) {
         val wasDemo = demo; key = k.trim(); prefs.edit().putString("key", key).apply()
         stopLoading()
         if (wasDemo != demo) { // erfundene Demo-Preise nie mit echten mischen
-            caches.keys.toList().forEach(::dropCache); if (widgets.isNotEmpty()) scope.launch { runCatching { refreshWidget(ctx) } }
+            nearby.clear(); scans.clear(); caches.keys.toList().forEach(::dropCache); if (widgets.isNotEmpty()) scope.launch { runCatching { refreshWidget(ctx) } }
             update { d -> d.copy(favs = d.favs.map { it.copy(e5 = null, e10 = null, diesel = null, at = 0, changes = emptyMap()) }) }
         }
         Refresh.schedule(ctx, this)
@@ -415,8 +416,45 @@ class Core(private val ctx: Context) {
     }
 
     /** jüngster bekannter Stand einer Tankstelle */
-    fun station(id: String): Station? = (caches.values.flatMap { it.stations } + data.favs).filter { it.id == id }.maxByOrNull { it.at }
+    fun station(id: String): Station? = (caches.values.flatMap { it.stations } + data.favs + nearby.values).filter { it.id == id }.maxByOrNull { it.at }
 
+    // ---- Tankstelle beim Eintragen ----
+    /** Tankstellen aus der Suche beim Eintragen, an keinen Ort gebunden */
+    private val nearby = mutableStateMapOf<String, Station>()
+    /** Alle bekannten Tankstellen, jeweils mit dem jüngsten Stand */
+    private fun known() = (caches.values.flatMap { it.stations } + data.favs + nearby.values).groupBy { it.id }.values.map { l -> l.maxBy { it.at } }
+    /** [stations] in Laufweite, nächste zuerst; [at] = eindeutig die, an der man steht */
+    class Here(val stations: List<Station>, val at: Station?)
+    /** Bestimmt die Tankstelle am Standort. Kennt die App dort keine oder nur alte Preise, folgt eine Umkreissuche, sofern das Limit es zulässt. null = Standort unbekannt, nur ungefähr freigegeben oder zu ungenau: Dann wird nichts automatisch eingetragen */
+    suspend fun here(wait: Long = 45_000): Here? { var l = precise(wait) ?: return null
+        fun near() = known().map { it to distanceKm(l.latitude, l.longitude, it.lat, it.lng) * 1000 }.filter { it.second <= 300 }.sortedBy { it.second }
+        // Nur wo alle Tankstellen bekannt sind, ist die nächste sicher die richtige: Es könnte eine unbekannte direkt daneben stehen
+        fun covered() = caches.values.any { distanceKm(it.lat, it.lng, l.latitude, l.longitude) + .3 <= it.radius } || scans.any { distanceKm(it.first, it.second, l.latitude, l.longitude) <= .6 }
+        val now = SystemClock.elapsedRealtime(); val recent = scans.any { now - it.third < FRESH && distanceKm(it.first, it.second, l.latitude, l.longitude) <= .6 }
+        if (!recent && (!covered() || near().firstOrNull()?.let { it.second <= 120 && !fresh(it.first.at) } == true)) { around(l.latitude, l.longitude); l = precise(wait) ?: return null } // inzwischen kann man weitergefahren sein
+        val sure = covered()
+        val n = near(); val a = n.firstOrNull()?.first?.takeIf { sure && !data.hides(it.id) && unmistakable(n.map { x -> x.second.toDouble() }, l.accuracy.toDouble()) }
+        return Here(n.map { it.first }, a) }
+    /** Ergebnis der laufenden Suche beim Eintragen; sie übersteht Drehen, damit keine Anfrage doppelt anfällt */
+    var spot by mutableStateOf<Here?>(null); private set
+    /** Mittelpunkte der Umkreissuchen beim Eintragen mit Zeitpunkt */
+    private val scans = mutableListOf<Triple<Double, Double, Long>>()
+    private var seeking: Job? = null; private val asked = HashMap<String, Long>()
+    fun seek() { seeking?.cancel(); spot = null; seeking = scope.launch { spot = here() } }
+    /** Eintragsfenster geschlossen */
+    fun stopSeeking() { seeking?.cancel(); seeking = null }
+    val searching get() = seeking?.isActive == true
+    /** Preis einer selbst gewählten Tankstelle erneuern, höchstens einmal je Minute */
+    fun freshen(s: Station) { val now = SystemClock.elapsedRealtime(); if (fresh(s.at) || now - (asked[s.id] ?: -MIN_GAP) < MIN_GAP) return; asked[s.id] = now; scope.launch { around(s.lat, s.lng) } }
+    /** Preise rund um einen Punkt laden, still und nur bei eingeschalteter automatischer Aktualisierung; läuft wie alles über das Abfragelimit */
+    suspend fun around(lat: Double, lng: Double) { if (key.isBlank() || !data.settings.auto) return; val k = key
+        try { val found = Api.list(k, coarse(lat), coarse(lng), 1.0, Rate.QUICK); if (key != k) return; learn(found); scans += Triple(lat, lng, SystemClock.elapsedRealtime()); val new = found.associate { it.first.id to it.first }; nearby.putAll(new)
+            update { d -> d.copy(favs = d.favs.map { new[it.id] ?: it }) }; observed(new.values.toList()) } catch (_: ApiException) {} }
+    /** Günstigste geöffnete Tankstelle des zuletzt angesehenen Orts, sonst der Favoriten, sofern der Preis noch gilt */
+    fun cheapest(f: Fuel): Station? { val now = LocalDateTime.now(BERLIN); val ms = System.currentTimeMillis()
+        return listOf(shownPlace?.let { caches[it.id] }?.stations.orEmpty(), data.favs).firstNotNullOfOrNull { l -> l.filter { !data.hides(it.id) && it.price(f) != null && current(it) && openInfo(it, data.hours[it.id], official[it.id], now, ms).open }.minByOrNull { it.price(f)!! } } }
+    /** Der Preis ist jung genug, um ihn beim Eintragen vorzuschlagen. Bei geschlossenen Tankstellen ist nur der Status jung, erfundene Demo-Preise zählen nie. */
+    fun current(s: Station) = !demo && s.isOpen && System.currentTimeMillis() - s.at in 0 until HOUR / 2
 
     // ---- Sicherung (bewusst ohne API-Key) ----
     suspend fun backup(): String { val d = data; return withContext(io) { json.encodeToString(Backup.serializer(), Backup(FORMAT, d)) } }
@@ -442,11 +480,24 @@ class Core(private val ctx: Context) {
     }
 
     // ---- Standort, ohne Google-Dienste ----
+    /** Der genaue Standort ist freigegeben, nicht bloß der ungefähre */
+    fun mayLocateExactly() = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    /** Genau und von gerade eben: Eine ältere Position kann von der vorigen Tankstelle stammen */
+    private fun exact(l: Location) = l.hasAccuracy() && l.accuracy <= PRECISE && SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos < 10_000_000_000
+    /** Ortet, bis eine Position [exact] ist, höchstens [wait] ms; null = nicht gelungen */
+    @SuppressLint("MissingPermission")
+    private suspend fun precise(wait: Long): Location? { if (!mayLocateExactly()) return null; val m = ctx.getSystemService(LocationManager::class.java); if (!LocationManagerCompat.isLocationEnabled(m)) return null
+        val use = listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in m.allProviders && m.isProviderEnabled(it) }
+        use.mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }.filter(::exact).minByOrNull { it.accuracy }?.let { return it }
+        return withTimeoutOrNull(wait) { suspendCancellableCoroutine { c -> val on = object : androidx.core.location.LocationListenerCompat { override fun onLocationChanged(l: Location) { if (exact(l) && c.isActive) { m.removeUpdates(this); c.resume(l) } } }
+            c.invokeOnCancellation { m.removeUpdates(on) }; use.forEach { runCatching { m.requestLocationUpdates(it, 1000L, 0f, on, android.os.Looper.getMainLooper()) } } } } }
     fun mayLocate() = listOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION).any { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     /** Auf rund 100 m gerundet: genügt für die Umkreissuche und verrät dem Server weniger. */
+    suspend fun locate(): Pair<Double, Double> { val l = position(); return coarse(l.latitude) to coarse(l.longitude) }
+    private fun coarse(d: Double) = Math.round(d * 1000) / 1000.0
     @SuppressLint("MissingPermission")
-    suspend fun locate(): Pair<Double, Double> {
+    private suspend fun position(): Location {
         if (!mayLocate()) throw ApiException(tr(S.gps_denied))
         val m = ctx.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(m)) throw ApiException(tr(S.gps_off))
@@ -454,10 +505,8 @@ class Core(private val ctx: Context) {
         val last = use.mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.elapsedRealtimeNanos }
         val fresh = last?.takeIf { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 60_000_000_000 }
         // Alle Quellen gleichzeitig fragen, die erste Antwort gewinnt (ohne Netzwerkortung bleibt nur GPS)
-        val l = fresh ?: withTimeoutOrNull(30_000) { firstOf(use) { p -> one(m, p) } } ?: last?.takeIf { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 900_000_000_000 }
+        return fresh ?: withTimeoutOrNull(30_000) { firstOf(use) { p -> one(m, p) } } ?: last?.takeIf { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 900_000_000_000 }
             ?: throw ApiException(tr(S.gps_fail))
-        fun r(d: Double) = Math.round(d * 1000) / 1000.0
-        return r(l.latitude) to r(l.longitude)
     }
     private suspend fun <T : Any> firstOf(keys: List<String>, f: suspend (String) -> T?): T? = coroutineScope {
         val done = CompletableDeferred<T?>(); val all = keys.map { k -> launch { f(k)?.let(done::complete) } }

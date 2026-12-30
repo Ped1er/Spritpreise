@@ -13,6 +13,7 @@ Android-App für aktuelle Spritpreise in Deutschland, ohne Konto, Werbung und Tr
 <img src="docs/tankstelle.png" width="240" alt="Detailansicht einer Tankstelle">
 <img src="docs/favoriten.png" width="240" alt="Favoriten mit farbigen Preisen">
 <img src="docs/tankbuch.png" width="240" alt="Tankbuch mit Verbrauch und Kosten">
+<img src="docs/eintragen.png" width="240" alt="Tankfüllung eintragen mit grau berechneten Angaben">
 
 Alle Preise und Einträge auf den Bildern sind erfunden.
 
@@ -22,7 +23,9 @@ Alle Preise und Einträge auf den Bildern sind erfunden.
 - **Öffnungszeiten:** kommen für alle Tankstellen mit, auf Wunsch mit Hinweis kurz vor Ladenschluss
 - **Durchschnittspreis** im Umkreis, Ersparnis in Euro und letzte Preisänderung je Tankstelle
 - **Fahrzeuge:** auf Wunsch mehrere, jeweils mit Kraftstoff, Tankmenge und Verbrauch, der sich auch aus Kilometerstand und getankten Litern berechnen lässt
-- **Tankbuch:** Tankfüllungen je Fahrzeug mit Verbrauch und Kosten, insgesamt und pro Monat mit Diagramm, in einem eigenen, abschaltbaren Tab
+- **Tankbuch:** Tankfüllungen je Fahrzeug mit Verbrauch und Kosten, insgesamt und pro Monat mit Diagramm, in einem eigenen, abschaltbaren Tab. Zwei von Liter, Betrag und Literpreis genügen, Teiltankungen erkennt die App selbst.
+- **Shortcuts:** langes Drücken auf das App-Symbol führt direkt zum Eintragen, zu Favoriten, Orten und mehr, frei wählbar
+- **CSV:** Tankbuch exportieren und importieren, ohne doppelte Einträge
 - **Aktualisierung:** automatisch oder auf Knopfdruck, Orte und Favoriten in der Nähe kommen mit derselben Anfrage mit
 - **Sortierung:** nach Preis, Entfernung oder Preis inklusive Anfahrt ab dem eigenen Standort oder einer Adresse
 - **Widgets:** für Favoriten und für einzelne Orte, mit eigenem Kraftstoff und auf Wunsch transparentem Hintergrund

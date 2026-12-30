@@ -77,6 +77,7 @@ fun navigate(ctx: Context, s: Station, name: String) = try { ctx.startActivity(I
                 Button({ navigate(ctx, s, name) }, modifier = Modifier.weight(1f).heightIn(min = 56.dp), colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Ic(R.ic_navigation, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.route)) }
                 val a = core.data.alarms[id]; FilledTonalButton({ alarm = true }, modifier = Modifier.weight(1f).heightIn(min = 56.dp).semantics { if (a != null) contentDescription = tr(S.alarm_from, a.fuel.label, euro(a.limit)) }, enabled = !core.demo, shapes = ButtonDefaults.shapes()) { Ic(if (a == null) R.ic_notifications else R.ic_notifications_active, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(if (a == null) tr(S.alarm) else "${a.fuel.short} ≤ ${euro(a.limit)}", maxLines = 1) }
             }
+            core.data.car?.let { v -> OutlinedButton({ nav.fillAt = id; nav.fill = v.id }, ButtonDefaults.shapes(), Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)) { Ic(R.ic_local_gas_station, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.fill_here)) } }
             if (core.data.alarms[id] != null) MuteCard(Modifier.padding(top = 12.dp))
             Section(tr(S.hours))
             val week = own ?: off?.week()
