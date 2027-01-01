@@ -31,11 +31,8 @@ class Photos(private val ctx: Context) {
         /** Durchsichtiges würde als JPEG schwarz */
         fun white(w: Int, h: Int) = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
         if ("%PDF-" in head) return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { d -> PdfRenderer(d).use { r -> r.openPage(0).use { p -> val s = fit(p.width, p.height, true); white((p.width * s).toInt(), (p.height * s).toInt()).also { p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) } } } }
-        val turn = Matrix(); val b = if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(f)) { d, i, _ -> val s = fit(i.size.width, i.size.height); d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; d.setTargetSize((i.size.width * s).toInt().coerceAtLeast(1), (i.size.height * s).toInt().coerceAtLeast(1)) } // dreht selbst
-        else { when (runCatching { android.media.ExifInterface(f.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1) }.getOrDefault(1)) { 2 -> turn.setScale(-1f, 1f); 3 -> turn.setRotate(180f); 4 -> turn.setScale(1f, -1f); 5 -> { turn.setRotate(90f); turn.postScale(-1f, 1f) }; 6 -> turn.setRotate(90f); 7 -> { turn.setRotate(-90f); turn.postScale(-1f, 1f) }; 8 -> turn.setRotate(-90f) }
-            sampled(f, SIDE) ?: throw IOException() }
-        fit(b.width, b.height).let { turn.postScale(it, it) }; val box = RectF(0f, 0f, b.width.toFloat(), b.height.toFloat()); turn.mapRect(box); turn.postTranslate(-box.left, -box.top)
-        return white(Math.round(box.width()), Math.round(box.height())).also { Canvas(it).drawBitmap(b, turn, Paint(Paint.FILTER_BITMAP_FLAG)); b.recycle() } }
+        val b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(f)) { d, i, _ -> val s = fit(i.size.width, i.size.height); d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; d.setTargetSize((i.size.width * s).toInt().coerceAtLeast(1), (i.size.height * s).toInt().coerceAtLeast(1)) } // dreht selbst
+        return white(b.width, b.height).also { Canvas(it).drawBitmap(b, 0f, 0f, null); b.recycle() } }
     /** Grob verkleinert, längste Seite aber nie unter [side], sofern das Bild so groß ist */
     private fun sampled(f: File, side: Int): Bitmap? { val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(f.path, o); var n = 1; while (maxOf(o.outWidth, o.outHeight) / (n * 2) >= side) n *= 2; return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = n }) }
     /** Zum Anzeigen, null = fehlt oder unlesbar */

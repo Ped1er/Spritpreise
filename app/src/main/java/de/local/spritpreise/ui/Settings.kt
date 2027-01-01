@@ -33,8 +33,8 @@ private const val SIGNUP = "https://onboarding.tankerkoenig.de"
 @Composable private fun KeyField(core: Core, onDone: () -> Unit) {
     var t by rememberSaveable { mutableStateOf("") }; val c = core.check; OnGone { c.stop() }; val busy = c.busy; val until = c.until
     fun save() { val k = UUID_RE.find(t)?.value; if (k == null) { c.err = tr(S.key_format); return }
-        c.run(core.scope) { try { core.patient({ t, _ -> c.until = t }) { c.until = 0; Api.prices(k, listOf("474e5046-deaf-4f9b-9a32-9797b778f047"), Rate.QUICK) } } catch (e: ApiException) { if (e.badKey) { c.err = e.message; return@run } }
-            core.changeKey(k); onDone() } }
+        c.run(core.scope) { var sure = false; try { core.patient({ t, _ -> c.until = t }) { c.until = 0; Api.prices(k, listOf("474e5046-deaf-4f9b-9a32-9797b778f047"), Rate.QUICK) }; sure = true } catch (e: ApiException) { if (e.badKey) { c.err = e.message; return@run } }
+            core.changeKey(k, sure); onDone() } }
     OutlinedTextField(t, { t = it; c.err = null }, Modifier.fillMaxWidth(), enabled = !busy, label = { Text(tr(S.key_label)) }, placeholder = { Text("xxxxxxxx-xxxx-…") }, singleLine = true, isError = c.err != null, supportingText = c.err?.let { { Text(it) } }, leadingIcon = { Ic(R.ic_key) }, shape = segment(0, 1),
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, false, KeyboardType.Password, ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }))
     Button({ save() }, ButtonDefaults.shapes(), Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 56.dp), !busy && t.isNotBlank(), colors = buttonColors()) { if (until > 0) Text(tr(S.key_wait, seconds(until))) else if (busy) LoadingIndicator(Modifier.size(28.dp)) else Text(tr(S.key_check), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
@@ -77,11 +77,11 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
             } else { Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) { IconButton({ nav.page = null }, modifier = Modifier.offset(x = (-8).dp), shapes = IconButtonDefaults.shapes()) { Ic(R.ic_arrow_back, tr(S.back)) }; Text(tr(page.title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized) }
                 when (page) { Page.PRICES -> PricesPage(core, nav); Page.ALARMS -> AlarmsPage(core, nav); Page.CARS -> CarsPage(core, nav); Page.LOOK -> LookPage(core); Page.WIDGETS -> WidgetsPage(core); Page.DATA -> DataPage(core, ::say) } }
         } } }
-    if (nav.keyEdit) ModalBottomSheet({ nav.keyEdit = false }, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp)) { Text(tr(S.key_edit), Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized); KeyField(core) { nav.keyEdit = false; say(tr(S.key_saved)) }; TextButton({ open(ctx, SIGNUP) { core.check.err = it } }, Modifier.fillMaxWidth()) { Text(tr(S.key_get)) } } }
+    if (nav.keyEdit) ModalBottomSheet({ nav.keyEdit = false }, sheetState = rememberModalBottomSheetState(true)) { Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp)) { Text(tr(S.key_edit), Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmallEmphasized); KeyField(core) { nav.keyEdit = false; say(tr(if (core.keyOpen) S.key_saved_open else S.key_saved)) }; TextButton({ open(ctx, SIGNUP) { core.check.err = it } }, Modifier.fillMaxWidth()) { Text(tr(S.key_get)) } } }
 }
 
 @Composable private fun PricesPage(core: Core, nav: Nav) { val set = core.data.settings; val cs = MaterialTheme.colorScheme
-    Segment(0, 4, onClick = { nav.keyEdit = true }) { Editable { Text(tr(S.key)); Text(if (core.demo) tr(S.key_demo) else tr(S.key_own, core.key.takeLast(4)) + if (core.keyBare) "\n" + tr(S.key_bare) else "", color = if (core.demo) cs.error else cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) } }
+    Segment(0, 4, onClick = { nav.keyEdit = true }) { Editable { Text(tr(S.key)); Text(if (core.demo) tr(S.key_demo) else tr(S.key_own, core.key.takeLast(4)) + (if (core.keyBad) "\n" + tr(S.key_bad) else if (core.keyOpen) "\n" + tr(S.key_open) else "") + if (core.keyBare) "\n" + tr(S.key_bare) else "", color = if (core.demo || core.keyBad) cs.error else cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) } }
     Toggle(1, 4, tr(S.auto), tr(if (set.auto) S.auto_on else S.auto_off), set.auto) { on -> core.settings { it.copy(auto = on) } }
     Toggle(2, 4, tr(S.strict), tr(if (set.strict) S.strict_on else S.strict_off), set.strict) { on -> core.settings { it.copy(strict = on) } }
     Segment(3, 4) { Text(tr(S.bg)); Sub(tr(S.bg_text), Modifier.padding(bottom = 8.dp)); Choice(listOf(0, 1, 2, 4), set.background, { if (it == 0) tr(S.off) else tr(S.n_h, it) }, Modifier.fillMaxWidth(), tr(S.bg)) { h -> core.settings { it.copy(background = h) } } }
@@ -90,15 +90,15 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 @Composable private fun AlarmsPage(core: Core, nav: Nav) { val set = core.data.settings; var pick by rememberSaveable { mutableIntStateOf(0) }; OnOpened { pick = 0 } // Ruhezeit: 1 = Beginn, 2 = Ende
     if (core.data.alarms.isNotEmpty() || core.data.placeAlarms.isNotEmpty()) MuteCard(Modifier.padding(bottom = 8.dp))
     Toggle(0, 1, tr(S.quiet), tr(S.quiet_text), set.quiet, { if (set.quiet) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) { val a = tr(S.quiet_from, clock(set.quietFrom)); val b = tr(S.quiet_to, clock(set.quietTo))
-        OutlinedButton({ pick = 1 }, Modifier.semantics { contentDescription = a }) { Text(clock(set.quietFrom)) }; Text(tr(S.until), Modifier.padding(horizontal = 12.dp)); OutlinedButton({ pick = 2 }, Modifier.semantics { contentDescription = b }) { Text(clock(set.quietTo)) } } }) { on -> core.settings { it.copy(quiet = on) } }
+        OutlinedButton({ pick = 1 }, Modifier.semantics { contentDescription = a }) { Text(clock(set.quietFrom)) }; Text(tr(S.until), Modifier.padding(horizontal = 12.dp)); OutlinedButton({ pick = 2 }, Modifier.semantics { contentDescription = b }) { Text(clock(set.quietTo)) } }; if (set.quiet && set.quietFrom == set.quietTo) Text(tr(S.quiet_same), Modifier.padding(top = 4.dp), MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }) { on -> core.settings { it.copy(quiet = on) } }
     Hint(tr(S.alarms_how, tr(S.page_prices)))
     Segment(0, 1, Modifier.padding(bottom = 8.dp), { nav.page = Page.PRICES }) { Text(tr(S.bg)); Sub(if (set.background == 0) tr(S.off) else tr(S.n_h, set.background)) }
     // Viele Hersteller bremsen Apps im Hintergrund stärker als Android selbst
     val ctx = LocalContext.current; fun free() = ctx.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
     var free by remember { mutableStateOf(free()) }; androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { free = free(); onPauseOrDispose { } }
     if (!free) Segment(0, 1, onClick = { try { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: android.content.ActivityNotFoundException) { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}"))) } }) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.battery)); Sub(tr(S.battery_text)) }; Ic(R.ic_open_in_new, null, Modifier.padding(start = 12.dp).size(20.dp)) } }
-    if (pick > 0) { val v = if (pick == 1) set.quietFrom else set.quietTo; val st = rememberTimePickerState(v / 60, v % 60, true)
-        AlertDialog({ pick = 0 }, { TextButton({ val m = st.hour * 60 + st.minute; core.settings { if (pick == 1) it.copy(quietFrom = m) else it.copy(quietTo = m) }; pick = 0 }) { Text(tr(S.apply)) } }, dismissButton = { TextButton({ pick = 0 }) { Text(tr(S.cancel)) } }, title = { Text(tr(if (pick == 1) S.quiet_from_q else S.quiet_to_q)) }, text = { Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) { TimePicker(st) } }) }
+    if (pick > 0) { val from = pick == 1
+        ClockDialog(tr(if (from) S.quiet_from_q else S.quiet_to_q), if (from) set.quietFrom else set.quietTo, { pick = 0 }) { m -> core.settings { if (from) it.copy(quietFrom = m) else it.copy(quietTo = m) } } }
 }
 
 @Composable private fun Tank(liters: Int, set: (Int) -> Unit) = Stepper(tr(S.tank), tr(S.liters_n, liters), { set((liters - 5).coerceAtLeast(5)) }) { set((liters + 5).coerceAtMost(200)) }
@@ -114,7 +114,7 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     } else { Section(tr(S.cars_mine)); val n = d.vehicles.size + 1
         d.vehicles.forEachIndexed { i, v -> val on = v.id == d.car?.id; Segment(i, n, Modifier.semantics { selected = on }, { core.selectVehicle(v.id) }, if (on) cs.secondaryContainer else cs.surfaceContainer) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(if (on) R.ic_check else R.ic_directions_car); Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) { Text(v.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis); Sub("${v.fuel.label} · ${tr(S.liters_n, v.liters)} · ${tr(S.per_100, num(v.per100))}") }; IconButton({ edit = v.id }, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_edit, tr(S.car_edit, v.name)) } } } }
-        Segment(n - 1, n, onClick = { edit = core.addVehicle() }) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_add); Spacer(Modifier.width(16.dp)); Text(tr(S.car_add)) } }
+        Segment(n - 1, n, onClick = { if (core.data.vehicles.none { it.id == edit }) edit = core.addVehicle() } /* zwei gleichzeitige Tipps: nur eins anlegen */) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.ic_add); Spacer(Modifier.width(16.dp)); Text(tr(S.car_add)) } }
         Sub(tr(S.cars_note), Modifier.padding(8.dp, 12.dp))
     }
     d.vehicles.firstOrNull { it.id == edit }?.let { VehicleSheet(core, nav, it) { edit = null } }
@@ -122,11 +122,11 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
 
 /** Änderungen gelten sofort */
 @Composable fun VehicleSheet(core: Core, nav: Nav, v: Vehicle, onClose: () -> Unit) = ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(true)) {
-    val high = MaterialTheme.colorScheme.surfaceContainerHigh; var name by rememberSaveable { mutableStateOf(v.name) }; var ask by rememberSaveable { mutableStateOf(false) }
+    val high = MaterialTheme.colorScheme.surfaceContainerHigh; val before = rememberSaveable { v.name }; var name by rememberSaveable { mutableStateOf(v.name) }; var ask by rememberSaveable { mutableStateOf(false) }
     fun change(f: (Vehicle) -> Vehicle) = core.changeVehicle(v.id, f)
     Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), Arrangement.spacedBy(2.dp)) {
         FlowRow(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 12.dp), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) { Text(tr(S.car), style = MaterialTheme.typography.headlineSmallEmphasized); Button(onClose, colors = buttonColors(), shapes = ButtonDefaults.shapes()) { Text(tr(S.done)) } }
-        OutlinedTextField(name, { name = it.take(30); if (name.isNotBlank()) change { c -> c.copy(name = name.trim()) } }, Modifier.fillMaxWidth().padding(bottom = 12.dp), label = { Text(tr(S.name)) }, isError = name.isBlank(), singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words))
+        OutlinedTextField(name, { name = it.take(30); change { c -> c.copy(name = name.trim().ifEmpty { before }) } }, Modifier.fillMaxWidth().padding(bottom = 12.dp), label = { Text(tr(S.name)) }, isError = name.isBlank(), singleLine = true, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words))
         Segment(0, 3, color = high) { Text(tr(S.fuel), Modifier.padding(bottom = 8.dp)); Choice(Fuel.entries, v.fuel, { it.label }, Modifier.fillMaxWidth(), tr(S.fuel), { it.short }) { f -> change { it.copy(fuel = f) } } }
         Segment(1, 3, color = high) { Tank(v.liters) { l -> change { it.copy(liters = l) } } }
         Segment(2, 3, color = high) { Text(tr(S.use), Modifier.padding(bottom = 8.dp)); Choice(listOf(false, true), v.auto, { tr(if (it) S.use_auto else S.use_manual) }, Modifier.fillMaxWidth(), tr(S.use)) { a -> change { it.copy(auto = a) } }
@@ -145,10 +145,9 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     v.fills.firstOrNull { it.km == edit }?.let { FillDialog(core, v, it) { edit = null } }
 }
 
-@Composable private fun LookPage(core: Core) { val set = core.data.settings; val ctx = LocalContext.current; val act = androidx.activity.compose.LocalActivity.current
-    // Ab Android 13 steht die Sprache auch in den Systemeinstellungen der App
+@Composable private fun LookPage(core: Core) { val set = core.data.settings; val ctx = LocalContext.current
     val lang = de.local.spritpreise.Language.chosen(ctx)
-    Segment(0, 4) { Text(tr(S.language)); Sub(tr(S.language_text), Modifier.padding(bottom = 8.dp)); Choice(listOf("", "de", "en"), lang, { when (it) { "de" -> "Deutsch"; "en" -> "English"; else -> tr(S.system) } }, Modifier.fillMaxWidth(), tr(S.language)) { t -> if (t != lang) act?.let { de.local.spritpreise.Language.choose(it, t) } } }
+    Segment(0, 4) { Text(tr(S.language)); Sub(tr(S.language_text), Modifier.padding(bottom = 8.dp)); Choice(listOf("", "de", "en"), lang, { when (it) { "de" -> "Deutsch"; "en" -> "English"; else -> tr(S.system) } }, Modifier.fillMaxWidth(), tr(S.language)) { t -> if (t != lang) de.local.spritpreise.Language.choose(ctx, t) } }
     Segment(1, 4) { Text(tr(S.theme), Modifier.padding(bottom = 8.dp)); Choice(ThemeMode.entries, set.theme, { it.label }, Modifier.fillMaxWidth(), tr(S.theme)) { m -> core.settings { it.copy(theme = m) } } }
     Segment(2, 4) { Text(tr(S.start_tab)); Sub(tr(S.start_tab_text), Modifier.padding(bottom = 8.dp)); Choice(if (core.data.carTab) listOf(0, 1, 3) else listOf(0, 1), core.data.home, { tr(when (it) { 0 -> S.places; 1 -> S.widget_favs; else -> S.book }) }, Modifier.fillMaxWidth(), tr(S.start_tab)) { t -> core.settings { it.copy(start = t) } } }
     Toggle(3, 4, tr(S.map), tr(S.map_text), set.showMap) { on -> core.settings { it.copy(showMap = on) } }
@@ -164,9 +163,8 @@ enum class Page(val title: Int, val text: Int, val icon: Int) {
     Hint(tr(S.widgets_how)); TileHint(core.data.settings.vehicles); Shortcuts(core)
 }
 
-/** Ab Android 13 lässt sich die Kachel direkt hinzufügen, davor nur in den Schnelleinstellungen selbst */
-@Composable private fun TileHint(vehicles: Boolean) { val ctx = LocalContext.current; var note by rememberSaveable { mutableIntStateOf(0) }; Section(tr(S.tile)); val add = if (android.os.Build.VERSION.SDK_INT >= 33) { { de.local.spritpreise.addTile(ctx) { r -> note = when (r) { 0, 2 -> 0; 1 -> S.tile_there; else -> S.tile_how } } } } else null
-    Segment(0, 1, onClick = add) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.fill_add)); Sub(tr(if (note != 0) note else if (add != null) S.tile_add else S.tile_how)); if (!vehicles) Sub(tr(S.tile_cars)) }; if (add != null) Ic(R.ic_add) } } }
+@Composable private fun TileHint(vehicles: Boolean) { val ctx = LocalContext.current; var note by rememberSaveable { mutableIntStateOf(0) }; Section(tr(S.tile)); val add = { de.local.spritpreise.addTile(ctx) { r -> note = when (r) { 0, 2 -> 0; 1 -> S.tile_there; else -> S.tile_how } } }
+    Segment(0, 1, onClick = add) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.fill_add)); Sub(tr(if (note != 0) note else S.tile_add)); if (!vehicles) Sub(tr(S.tile_cars)) }; Ic(R.ic_add) } } }
 
 /** Auswahl und Reihenfolge der Shortcuts am App-Symbol */
 @Composable private fun Shortcuts(core: Core) { val high = MaterialTheme.colorScheme.onSurfaceVariant; val on = Shortcut.chosen(core.data); val off = Shortcut.all(core.data).filter { a -> on.none { it.key == a.key } }

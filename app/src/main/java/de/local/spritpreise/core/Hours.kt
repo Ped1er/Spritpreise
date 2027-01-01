@@ -97,7 +97,7 @@ fun overrideRange(t: String): ClosedRange<LocalDateTime>? = RANGE.find(t)?.destr
 /** Tankstellen und Preise gibt es nur in Deutschland, daher unabhängig von der Zeitzone des Geräts */
 val BERLIN: ZoneId = ZoneId.of("Europe/Berlin")
 
-class OpenInfo(val open: Boolean, val text: String, val own: Boolean, /** nächster Ladenschluss, falls bekannt */ val closes: LocalDateTime? = null) {
+class OpenInfo(val open: Boolean, val text: String, val own: Boolean, /** nächster Ladenschluss, falls bekannt */ val closes: LocalDateTime? = null, /** false: noch nie abgefragt, [open] sagt dann nichts aus */ val known: Boolean = true) {
     /** Minuten bis zum Ladenschluss, wenn es höchstens [limit] sind */
     fun closing(now: LocalDateTime, limit: Int): Int? = closes?.takeIf { open && limit > 0 }?.let { ceil(ChronoUnit.SECONDS.between(now.atZone(BERLIN), it.atZone(BERLIN)) / 60.0).toInt() }?.takeIf { it in 1..limit }
     fun label(now: LocalDateTime, limit: Int) = closing(now, limit)?.let { tr(S.closes_in, it, clock(closes!!.hour * 60 + closes.minute)) } ?: text
@@ -122,6 +122,7 @@ fun openInfo(s: Station, own: Week?, official: Official?, now: LocalDateTime, no
     val week = if (special.isEmpty()) official?.week() else null
     // Passte der Plan zum Zeitpunkt der Abfrage zur Meldung, gilt er auch für jetzt (sonst bliebe es nach Ladenschluss „geöffnet“)
     if (week != null && (nowMs - s.at > 30 * 60_000 || week.at(now.minus(nowMs - s.at, ChronoUnit.MILLIS)).open == s.isOpen)) { val a = week.at(now); return OpenInfo(a.open, describe(a, now), false, a.change.takeIf { _ -> a.open }) }
+    if (s.at == 0L) return OpenInfo(false, tr(S.status_unknown), false, known = false)
     return OpenInfo(s.isOpen, if (s.isOpen) tr(S.open) else tr(S.closed), false)
 }
 
@@ -135,6 +136,12 @@ private fun describe(a: OpenAt, now: LocalDateTime): String {
 
 fun clock(m: Int) = if (m == 1440) "24:00" else "%02d:%02d".format(java.util.Locale.ROOT, m / 60 % 24, m % 60)
 fun List<Span>.label() = when { isEmpty() -> tr(S.closed_low); any { it.from == 0 && it.to == 1440 } -> tr(S.all_day); else -> joinToString(", ") { "${clock(it.from)}–${clock(it.to)}" } }
+
+/** Beginn gleich Ende bedeutet beim Speichern rund um die Uhr */
+fun List<Span>.whole() = map { if (it.from == it.to) Span(0, 1440) else it }
+/** Mit einer Pause: mittags, sonst eine Stunde in der Mitte. null = zu kurz, oder die Pause läge erst nach Mitternacht und damit am nächsten Tag */
+fun Span.split(): List<Span>? { if (from == to) return null; if (from < 720 && end > 840) return listOf(Span(from, 720), Span(840, to))
+    val a = minOf(((from + end) / 2 - 15) / 30 * 30, 1350); val b = a + 60; return if (a - from >= 60 && end - b >= 60) listOf(Span(from, a), Span(b, to)) else null }
 
 /** Aufeinanderfolgende Tage mit gleichen Zeiten zusammengefasst: („Mo–Fr“, „06:00–22:00“) */
 fun Week.grouped(): List<Triple<String, String, IntRange>> {

@@ -35,6 +35,8 @@ class DeviceTest {
             // App beim Warten verlassen: Später lädt nichts, was der Nutzer nicht mehr verlangt hat
             core.settings { it.copy(auto = false) }; core.foreground(false); delay(100); core.foreground(true); core.changePlace(p); core.caches[p.id] = PlaceCache(now, p.lat, p.lng, p.radius, listOf(s(now))); core.show(false)
             core.refresh(); assertNotNull(core.loads[p.id]); core.foreground(false); delay(500); core.foreground(true); core.show(false); assertTrue(quiet(p.id))
+            // Kurz hintereinander zweimal geöffnet: Das alte Fenster meldet sich erst nach dem neuen ab
+            val a = Any(); val b = Any(); core.foreground(false); core.foreground(true, who = a); core.foreground(true, who = b); core.foreground(false, who = a); core.show(false); core.refresh(); assertNotNull(core.loads[p.id]); core.foreground(false, who = b); delay(500); core.foreground(true); core.show(false); assertTrue(quiet(p.id))
             // Automatik beim Warten ausgeschaltet
             core.settings { it.copy(auto = true) }; core.caches[p.id] = PlaceCache(now - HOUR, p.lat, p.lng, p.radius, listOf(s(now - HOUR))); core.foreground(false); core.foreground(true); core.show(false); assertFalse(quiet(p.id)); core.settings { it.copy(auto = false) }; delay(500); assertTrue(quiet(p.id))
         } finally { core.foreground(false); core.changeKey(""); core.update { AppData() } } }
@@ -42,7 +44,7 @@ class DeviceTest {
     /** Eine Tankstelle wird nur bei genauem Standort automatisch erkannt. Mit künstlichen Positionen, ohne Netz */
     @Test fun standort() = runBlocking(Dispatchers.Main) {
         suspend fun shell(c: String) = withContext(Dispatchers.IO) { auto.executeShellCommand(c).let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { s -> s.readBytes() } } }
-        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION; listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, fine).forEach { shell("pm grant ${ctx.packageName} $it") } // grantRuntimePermission gibt es erst ab Android 9
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION; listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, fine).forEach { shell("pm grant ${ctx.packageName} $it") }
         shell("appops set ${ctx.packageName} android:mock_location allow"); shell("settings put secure location_mode 3")
         val core = ctx.core; core.update { AppData() }; core.changeKey(DEMO_KEY); core.settings { it.copy(auto = false) }
         shell("am start -W -n ${ctx.packageName}/de.local.spritpreise.MainActivity") // nur sichtbar bekommt die App einen Standort
@@ -65,7 +67,7 @@ class DeviceTest {
         } finally { all.forEach { runCatching { m.removeTestProvider(it) } }; shell("appops set ${ctx.packageName} android:mock_location default"); core.caches.remove("test"); core.update { AppData() }; core.changeKey("") }
     }
     @Test fun ablauf() = runBlocking(Dispatchers.Main) {
-        if (android.os.Build.VERSION.SDK_INT >= 33) auto.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        auto.grantRuntimePermission(ctx.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         val core = ctx.core; core.update { AppData() }; core.changeKey("00000000-1111-2222-3333-444444444444"); core.settings { it.copy(background = 1) }
         val now = System.currentTimeMillis(); val id = "474e5046-deaf-4f9b-9a32-9797b778f047"
         fun s(p: Int, open: Boolean = true) = Station(id, "Test", "Testmarke", lat = 52.5, lng = 13.4, e10 = p, isOpen = open, at = now)

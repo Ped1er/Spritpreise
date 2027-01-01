@@ -41,6 +41,7 @@ private fun Core.entryName(s: Station) = listOf(data.name(s), s.streetLine).filt
     var station by rememberSaveable { mutableStateOf(if (old != null) old.station else at) }; var name by rememberSaveable { mutableStateOf(if (old != null) old.name else at?.let(core::station)?.let(core::entryName)) }; var found by rememberSaveable { mutableStateOf(false) }; var own by rememberSaveable { mutableStateOf(false) }; var looked by rememberSaveable { mutableStateOf(false) }; var sought by rememberSaveable { mutableLongStateOf(0) }
     var taken by rememberSaveable { mutableStateOf("") } // per Tippen übernommener Preis, gilt nur für diese Tankstelle und heute
     fun changed() { err = null; sure = false; noKm = false; noTwo = false }
+    val tongue = tr(S.lang); var said by rememberSaveable { mutableStateOf(tongue) }; if (said != tongue) { said = tongue; changed() } // Meldungen stünden sonst in der vorigen Sprache da
     fun untake() { if (taken.isNotEmpty() && price == taken) price = ""; taken = "" }
     ticking(30_000); val now = old == null && day == today.toEpochDay(); val spot = core.spot.takeIf { looked }
     if (old == null && at == null) {
@@ -80,10 +81,14 @@ private fun Core.entryName(s: Station) = listOf(data.name(s), s.streetLine).filt
     if (delete) { AlertDialog({ delete = false }, { TextButton({ core.changeVehicle(v.id) { it.without(old!!) }; close() }) { Text(tr(S.delete)) } }, dismissButton = { TextButton({ delete = false }) { Text(tr(S.cancel)) } }, title = { Text(tr(S.fill_delete_q)) }, text = { Roll { Text(tr(S.fill_delete_text)) } }); return }
     if (choose) { StationPicker(core, spot?.stations.orEmpty(), { choose = false }) { id, n -> if (id != station) untake(); found = found && id == station; station = id; name = n; own = true; choose = false; changed() }; return }
     val asked = remember { FocusRequester() }
-    AlertDialog(::close, { Button({ save() }, enabled = !receipt.busy, colors = buttonColors()) { Text(tr(if (sure) S.enter_anyway else S.save)) } }, dismissButton = { if (old != null) TextButton({ delete = true }) { Text(tr(S.delete)) }; TextButton(::close) { Text(tr(S.cancel)) } }, title = { Column { Text(tr(if (old == null) S.fill_add else S.fill_edit)); if (core.data.vehicles.size > 1) Text(v.name, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }, properties = DialogProperties(dismissOnClickOutside = false), text = { val focus = LocalFocusManager.current
+    // Wenig Höhe (quer): Überschrift und „Löschen“ rollen mit, sonst bleibt bei großer Schrift kein Platz für die Felder
+    val low = low()
+    val head: @Composable () -> Unit = { Column { Text(tr(if (old == null) S.fill_add else S.fill_edit)); if (core.data.vehicles.size > 1) Text(v.name, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+    AlertDialog(::close, { Button({ save() }, enabled = !receipt.busy, colors = buttonColors()) { Text(tr(if (sure) S.enter_anyway else S.save)) } }, dismissButton = { if (old != null && !low) TextButton({ delete = true }) { Text(tr(S.delete)) }; TextButton(::close) { Text(tr(S.cancel)) } }, title = head.takeIf { !low }, modifier = if (low) Modifier.padding(horizontal = 24.dp) else Modifier, properties = DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = !low), text = { val focus = LocalFocusManager.current
         LaunchedEffect(err) { if (err != null) { focus.clearFocus(); scroll.animateScrollTo(0) } } // Meldung nicht hinter der Tastatur verstecken
         LaunchedEffect(Unit) { if (old == null && !focused.value) { focused.value = true; asked.requestFocus() } }
         Column(Modifier.verticalScroll(scroll), Arrangement.spacedBy(12.dp)) {
+        if (low) CompositionLocalProvider(LocalContentColor provides cs.onSurface, LocalTextStyle provides MaterialTheme.typography.headlineSmall, content = head)
         err?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, cs.error) } ?: Text(tr(if (opening) S.fill_first else S.fill_hint), color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         val before = v.fills.lastOrNull()?.takeIf { old == null }
         Entry(km, tr(S.odometer), "km", before?.let { b -> v.usualKm?.let { "≈ ${thousands(b.km + it)}" } }, noKm || km.isNotEmpty() && odometer(km) == null, false, Modifier.focusRequester(asked), before?.let { tr(S.fill_last_km, thousands(it.km)) }, max = 11, whole = true) { km = it; changed() }
@@ -102,6 +107,7 @@ private fun Core.entryName(s: Station) = listOf(data.name(s), s.streetLine).filt
         OutlinedTextField(note, { note = it.replace('\n', ' ').take(MAX_NOTE) }, Modifier.fillMaxWidth(), label = { Text(tr(S.fill_note)) }, maxLines = 4, keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
         receipt.add()
         if (!opening) Row(Modifier.toggleable(gap, role = Role.Switch) { gap = it; changed() }, verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(tr(S.fill_gap)); Text(tr(S.fill_gap_text), style = MaterialTheme.typography.bodySmall) }; Switch(gap, null, Modifier.padding(start = 12.dp)) }
+        if (old != null && low) TextButton({ delete = true }) { Ic(R.ic_delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(tr(S.delete)) }
     } })
     if (pick) { val limit = today.toEpochDay() * DAY; val years = 2000..today.year; val st = rememberDatePickerState(day * DAY, yearRange = years, selectableDates = object : SelectableDates { override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= limit; override fun isSelectableYear(year: Int) = year in years })
         DatePickerDialog({ pick = false }, { TextButton({ st.selectedDateMillis?.let { day = Math.floorDiv(it, DAY); if (day != today.toEpochDay()) { untake(); if (found) { station = null; name = null; found = false } }; changed() }; pick = false }) { Text(tr(S.apply)) } }, dismissButton = { TextButton({ pick = false }) { Text(tr(S.cancel)) } }) { DatePicker(st, Modifier.verticalScroll(rememberScrollState())) } }

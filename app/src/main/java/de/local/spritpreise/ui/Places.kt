@@ -45,6 +45,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     fun drag(d: Float): Float { job?.cancel(); val n = (y + d).coerceIn(stops.first(), stops.last()); val used = n - y; y = n; return used }
     fun go(i: Int, v: Float = 0f) { stop = i; job?.cancel(); job = scope.launch { animate(y, stops[i], v, spec) { a, _ -> y = a.coerceAtLeast(0f) } } }
     fun settle(v: Float) { val t = y + v * .15f; go(stops.indices.minBy { abs(stops[it] - t) }, v) }
+    /** wartet, bis das Blatt angekommen ist */ suspend fun rest() { job?.join() }
     val moving get() = stops.none { abs(it - y) < 1 }
     /** Erst die Liste vergrößern, dann blättern; am Listenanfang nach unten ziehen verkleinert sie. */
     val nested = object : NestedScrollConnection {
@@ -61,7 +62,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     var manage by rememberSaveable { mutableStateOf(false) }; var options by rememberSaveable { mutableStateOf(false) }; var ask by rememberSaveable { mutableStateOf(false) }; var alarm by rememberSaveable(place?.id) { mutableStateOf(false) }; OnOpened { manage = false; options = false; ask = false; alarm = false }
     LaunchedEffect(nav.find) { if (nav.find) { nav.find = false; manage = true } }
     // Hier oben, weil die Liste je nach Ausrichtung an anderer Stelle steht und Drehen sonst alles verwirft
-    val ls = rememberLazyListState(); val jumped = rememberSaveable { mutableIntStateOf(nav.jump) }; val ordered = rememberSaveable { mutableStateOf("") }
+    val ls = rememberLazyListState(); val jumped = rememberSaveable { mutableIntStateOf(nav.jump) }; val ordered = rememberSaveable { mutableStateOf("") }; val skip = rememberSaveable(place?.id) { mutableStateOf(false) }
     val now = ticking(30_000)
     BoxWithConstraints(Modifier.fillMaxSize()) { val wide = maxWidth; val beside = place != null && set.showMap && (wide >= 600.dp || wide >= 480.dp && wide > maxHeight)
         /** wenig Höhe, z. B. quer: Kopf der Liste rollt mit */ val low = maxHeight < 480.dp
@@ -70,7 +71,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
         if (place == null || !inList) tabs()
         if (place == null) Empty(R.ic_location_on, tr(S.places_none), tr(S.places_none_text), tr(S.place_add)) { manage = true }
         else {
-            val cache = core.caches[place.id]; val load = core.loads[place.id] ?: Load()
+            val cache = core.caches[place.id]; val load = core.loads[place.id] ?: Load(); /** hebt das Blatt an, wenn es ganz unten liegt */ val lift = remember { arrayOf<suspend () -> Unit>({}) }; val notes = reveal(core, load) { lift[0](); ls.animateScrollToItem(0) }
             val clockNow = remember(now) { LocalDateTime.now(BERLIN) }
             val from = core.origin(place)
             // Anfahrt vom eigenen Standort zu einem anderen Ort: Den Standort bestimmt sonst niemand neu
@@ -87,17 +88,18 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             // Shortcut „Günstigste Tankstelle“: auf aktuelle Preise warten, dann auswählen
             if (nav.cheap && nav.tab == 0) LaunchedEffect(place.id, cache?.at, load.waitUntil > 0, load.error) { delay(400)
                 val current = cache != null && System.currentTimeMillis() - cache.at < FRESH
+                if (!current) notes.up()
                 if (!current && load == Load()) { core.refresh(); return@LaunchedEffect }; if (!current && (load.busy || load.waitUntil > 0)) return@LaunchedEffect
                 nav.cheap = false; if (!current) return@LaunchedEffect // Fehler: Die Karte über der Liste nennt den Grund
                 val hit = list.filter { it.open && it.s.price(set.fuel) != null }.minByOrNull { it.s.price(set.fuel)!! }
                 if (hit != null) { nav.selected = hit.s.id; nav.jump++; nav.focus++ } else core.scope.launch { nav.snack.showSnackbar(tr(if (prices.isEmpty()) S.sc_cheap_none else S.none_filter)) } }
-            val list0: @Composable (Modifier, (() -> Unit)?) -> Unit = { m, onMap -> StationList(core, nav, place, list, all, load, now, m, ls, jumped, ordered, low, tabs.takeIf { inList }, onMap, { alarm = true }, { ask = true }) { options = true } }
+            val list0: @Composable (Modifier, (() -> Unit)?) -> Unit = { m, onMap -> StationList(core, nav, place, list, all, load, now, m, ls, notes, skip, jumped, ordered, low, tabs.takeIf { inList }, onMap, { alarm = true }, { ask = true }) { options = true } }
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 if (beside) Row { val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
                     StationMapGuard(core, list, prices, nav, place, top, 0.dp, Modifier.weight(1f).fillMaxHeight()) {}; list0(Modifier.width((wide / 2).coerceIn(300.dp, 420.dp)).fillMaxHeight()) {} }
                 else if (!set.showMap) list0(Modifier.fillMaxSize().padding(horizontal = side(12.dp) - 12.dp), null)
                 else {
-                    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>(); var stop by rememberSaveable { mutableIntStateOf(1) }; val sheet = remember { Sheet(scope, spec).apply { this.stop = stop } }; SideEffect { stop = sheet.stop }
+                    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>(); var stop by rememberSaveable { mutableIntStateOf(1) }; val sheet = remember { Sheet(scope, spec).apply { this.stop = stop } }; SideEffect { stop = sheet.stop; lift[0] = { if (sheet.stop == 2) { sheet.go(1); sheet.rest() } } }
                     val full = constraints.maxHeight.toFloat(); val peek = with(LocalDensity.current) { 170.dp.toPx() }; val head = with(LocalDensity.current) { 330.dp.toPx() }; val least = with(LocalDensity.current) { 140.dp.toPx() }
                     // In der Mitte soll neben der Karte wenigstens die erste Tankstelle ganz zu sehen sein
                     sheet.layout(listOf(0f, minOf(full * .46f, maxOf(full - head, least)), (full - peek).coerceAtLeast(full * .5f)))
@@ -112,7 +114,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                             val larger = sheet.stop != 0
                             Box(Modifier.fillMaxWidth().draggable(rememberDraggableState { sheet.drag(it) }, Orientation.Vertical, onDragStopped = { sheet.settle(it) })
                                 .clickable(onClickLabel = if (larger) tr(S.list_larger) else tr(S.map_show)) { sheet.go(if (larger) sheet.stop - 1 else 1) }.padding(vertical = 10.dp).semantics { contentDescription = tr(S.list_height) }, Alignment.Center) { Box(Modifier.size(36.dp, 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outline)) }
-                            StationList(core, nav, place, list, all, load, now, Modifier.weight(1f), ls, jumped, ordered, low, null, { if (sheet.stop != 1) sheet.go(1) }, { alarm = true }, { ask = true }) { options = true }
+                            StationList(core, nav, place, list, all, load, now, Modifier.weight(1f), ls, notes, skip, jumped, ordered, low, null, { if (sheet.stop != 1) sheet.go(1) }, { alarm = true }, { ask = true }) { options = true }
                         }
                     }
                 }
@@ -147,7 +149,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     }
 }
 
-@Composable private fun StationList(core: Core, nav: Nav, place: Place, list: List<Entry>, all: List<Entry>, load: Load, now: Long, modifier: Modifier, ls: LazyListState, jumped: MutableIntState, ordered: MutableState<String>, /** Der Kopf rollt mit */ low: Boolean, /** Reiter der Orte, wenn sie zur Liste gehören */ tabs: (@Composable () -> Unit)?, /** null = ohne Karte */ showOnMap: (() -> Unit)?, onAlarm: () -> Unit, onOrigin: () -> Unit, onOptions: () -> Unit) {
+@Composable private fun StationList(core: Core, nav: Nav, place: Place, list: List<Entry>, all: List<Entry>, load: Load, now: Long, modifier: Modifier, ls: LazyListState, /** siehe [reveal] */ notes: Notes, /** siehe [LoadCard] */ skip: MutableState<Boolean>, jumped: MutableIntState, ordered: MutableState<String>, /** Der Kopf rollt mit */ low: Boolean, /** Reiter der Orte, wenn sie zur Liste gehören */ tabs: (@Composable () -> Unit)?, /** null = ohne Karte */ showOnMap: (() -> Unit)?, onAlarm: () -> Unit, onOrigin: () -> Unit, onOptions: () -> Unit) {
     val set = core.view; val cache = core.caches[place.id]
     val best = list.firstOrNull { it.open && it.s.price(set.fuel) != null }?.let { list.filter { e -> e.open }.mapNotNull { e -> e.s.price(set.fuel) }.minOrNull() }
     val prices = all.filter { it.open }.mapNotNull { it.s.price(set.fuel) }
@@ -178,7 +180,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
                     OpenChip(a != null, alarm.takeIf { tight == 0 }, if (a != null) R.ic_notifications_active else R.ic_notifications, !core.demo, if (a == null) tr(S.alarm_for, place.name) else tr(S.alarm_for_at, place.name, a.fuel.label, euro(a.limit)), onAlarm)
                 }
             }
-            RefreshButton(load.busy) { core.refresh() }
+            RefreshButton(load.busy) { core.refresh(); notes.up() }
         }
         FlowRow(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { val cs = MaterialTheme.colorScheme
             if (core.demo && cache != null) Pill(tr(S.demo_prices), cs.errorContainer, cs.onErrorContainer)
@@ -188,7 +190,7 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
     Column(modifier.then(if (low && tabs != null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier).padding(horizontal = 12.dp)) {
         if (!low) { tabs?.invoke(); head() }
         LazyColumn(Modifier.weight(1f), ls, PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-            item("kopf") { Column { if (low) { tabs?.invoke(); head() }; if (place.id in core.data.placeAlarms) MuteCard(Modifier.padding(bottom = 8.dp)); LoadCard(load, nav, { core.dismiss(place.id) }, (core::force).takeIf { !set.strict }) { core.refresh() }
+            item("kopf") { Column { if (low) { tabs?.invoke(); head() }; if (place.id in core.data.placeAlarms) MuteCard(Modifier.padding(bottom = 8.dp)); LoadCard(core, load, nav, notes, { core.dismiss(place.id) }, (core::force).takeIf { !set.strict }, skip) { core.refresh() }
                 if (cache == null && !set.auto && load == Load()) Hint(tr(S.hint_manual))
                 if (cache != null && list.isEmpty()) Hint(if (all.isEmpty() && cache.stations.isNotEmpty()) tr(S.none_hidden) else if (all.isEmpty()) tr(S.none_near, place.radius) + (if (place.radius < 25) tr(S.none_near_more, tr(S.filter)) else "") else if (set.onlyOpen || set.brands.isNotEmpty()) tr(S.none_filter) else tr(S.none_fuel, set.fuel.label)) }
                 if (cache == null && load.busy) Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) { ContainedLoadingIndicator() } }
@@ -208,21 +210,33 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
 
 @Composable fun Status(load: Load, at: Long?, now: Long, /** Durchschnitt im Umkreis */ mean: Int? = null, /** steht davor */ lead: String? = null) {
     val left = if (load.waitUntil > 0) seconds(load.waitUntil) else 0
-    val old = at != null && now - at > 60 * 60_000
+    val old = at != null && at > 0 && now - at > 60 * 60_000
     Text((if (lead != null) "$lead · " else "") + when { load.busy -> tr(S.loading); load.waitUntil > 0 -> tr(S.limit_wait, left); at == null || at == 0L -> tr(S.no_prices); else -> tr(S.as_of, stamp(at)) + (if (old) tr(S.outdated) else "") + if (mean != null) tr(S.mean, euro(mean)) else "" },
         style = MaterialTheme.typography.bodySmall, color = if (old) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 @Composable fun RefreshButton(busy: Boolean, onClick: () -> Unit) = if (busy) Box(Modifier.size(48.dp), Alignment.Center) { LoadingIndicator(Modifier.size(36.dp)) } else IconButton(onClick, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_refresh, tr(S.prices_refresh)) }
-/** Fehler oder überschrittenes Abfragelimit, lässt sich schließen */
-@Composable fun LoadCard(load: Load, nav: Nav, onClose: () -> Unit, /** null: strenges Limit, kein Übergehen */ force: (() -> Unit)?, retry: () -> Unit) {
-    if (load.error != null) NoticeCard(load.error, R.ic_cloud_off, onClose) { if (load.badKey) TextButton({ nav.tab = 2; nav.detail = null; nav.keyEdit = true }) { Text(tr(S.key_change)) } else TextButton(retry) { Text(tr(S.retry)) } }
-    else if (load.card && load.waitUntil > 0) { var ask by rememberSaveable { mutableStateOf(false) }; OnOpened { ask = false }
-        NoticeCard(tr(S.limit_card, seconds(load.waitUntil)), R.ic_schedule, onClose, tr(S.limit_spoken)) { if (force != null) TextButton({ ask = true }) { Text(tr(S.load_anyway)) } }
+/** Holt die Karten aus [LoadCard] ins Bild, siehe [reveal] */
+class Notes(asked: MutableState<Boolean>) { internal val key = BringIntoViewRequester(); internal val load = BringIntoViewRequester(); internal var asked by asked
+    /** Der Nutzer hat selbst aktualisiert, nach dem Auslösen aufrufen */ fun up() { asked = true } }
+/** Hinweise rollen mit dem Inhalt. Hat der Nutzer selbst aktualisiert oder wurde der Key gerade abgelehnt, rollt [top] an den Anfang und danach, falls nötig, bis zur Karte. Automatisches Laden und Drehen verschieben nichts. */
+@Composable fun reveal(core: Core, load: Load, top: suspend () -> Unit): Notes { val note = load.error != null || load.card && load.waitUntil > 0; val scope = rememberCoroutineScope(); val asked = rememberSaveable { mutableStateOf(false) }; val n = remember { Notes(asked) }
+    var bad by rememberSaveable { mutableStateOf(core.keyBad) }; fun show(key: Boolean) { scope.launch { top(); repeat(2) { withFrameNanos {} }; (if (key) n.key else n.load).bringIntoView() } }
+    LaunchedEffect(load.busy) { if (!load.busy && !note) n.asked = false }
+    LaunchedEffect(n.asked, note) { if (n.asked && note) { n.asked = false; show(load.badKey) } }
+    LaunchedEffect(core.keyBad) { val fresh = core.keyBad && !bad; bad = core.keyBad; if (fresh) show(true) }
+    return n }
+/** Fehler oder überschrittenes Abfragelimit, lässt sich schließen. Ein abgelehnter Key steht überall gleich da und bleibt, bis er geändert ist: Die Umkreissuche lädt auch damit, alles andere nicht */
+@Composable fun LoadCard(core: Core, load: Load, nav: Nav, notes: Notes, onClose: () -> Unit, /** null: strenges Limit, kein Übergehen */ force: (() -> Unit)?, /** Rückfrage offen; von außen, wo die Karte je nach Ausrichtung an anderer Stelle steht */ asking: MutableState<Boolean> = rememberSaveable { mutableStateOf(false) }, retry: () -> Unit) {
+    val waits = load.error == null && load.card && load.waitUntil > 0; LaunchedEffect(waits) { if (!waits) asking.value = false }
+    if (core.keyBad || load.badKey) NoticeCard(tr(S.key_bad), R.ic_key, onClose.takeIf { !core.keyBad }, seen = notes.key) { TextButton({ nav.tab = 2; nav.detail = null; nav.keyEdit = true }) { Text(tr(S.key_change)) } }
+    if (load.error != null) { if (!load.badKey) NoticeCard(load.error, R.ic_cloud_off, onClose, seen = notes.load) { TextButton(retry) { Text(tr(S.retry)) } } }
+    else if (waits) { var ask by asking; OnOpened { ask = false }; OnGone { ask = false }
+        NoticeCard(tr(S.limit_card, seconds(load.waitUntil)), R.ic_schedule, onClose, tr(S.limit_spoken), notes.load) { if (force != null) TextButton({ ask = true }) { Text(tr(S.load_anyway)) } }
         if (ask && force != null) AlertDialog({ ask = false }, { TextButton({ ask = false; force() }) { Text(tr(S.load_anyway)) } }, dismissButton = { TextButton({ ask = false }) { Text(tr(S.wait)) } }, icon = { Ic(R.ic_warning) }, title = { Text(tr(S.limit_skip)) },
             text = { Roll { Text(tr(S.limit_text)) } }) }
 }
-@Composable private fun NoticeCard(t: String, icon: Int, onClose: () -> Unit, /** ohne Countdown, sonst läse TalkBack jede Sekunde vor */ spoken: String = t, action: @Composable () -> Unit = {}) = Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.errorContainer) {
-    Row(Modifier.padding(16.dp, 8.dp, 4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) { Ic(icon); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(t, Modifier.padding(top = 8.dp).clearAndSetSemantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium); Box(Modifier.offset(x = (-12).dp)) { action() } }; IconButton(onClose, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_close, tr(S.notice_close)) } } }
+@Composable private fun NoticeCard(t: String, icon: Int, onClose: (() -> Unit)?, /** ohne Countdown, sonst läse TalkBack jede Sekunde vor */ spoken: String = t, seen: BringIntoViewRequester, action: @Composable () -> Unit = {}) = Surface(Modifier.bringIntoViewRequester(seen).fillMaxWidth().padding(bottom = 8.dp), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.errorContainer) {
+    Row(Modifier.padding(16.dp, 8.dp, 4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) { Ic(icon); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(t, Modifier.padding(top = 8.dp).clearAndSetSemantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium); Box(Modifier.offset(x = (-12).dp)) { action() } }; if (onClose != null) IconButton(onClose, shapes = IconButtonDefaults.shapes()) { Ic(R.ic_close, tr(S.notice_close)) } else Spacer(Modifier.width(12.dp)) } }
 @Composable fun seconds(until: Long) = ((until - ticking(1000) + 999) / 1000).coerceAtLeast(0)
 @Composable fun Hint(t: String) = Text(t, Modifier.fillMaxWidth().padding(16.dp, 24.dp), MaterialTheme.colorScheme.onSurfaceVariant)
 @Composable fun Source() = Text(tr(S.source), Modifier.padding(16.dp, 12.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
@@ -362,7 +376,8 @@ private class Sheet(private val scope: CoroutineScope, private val spec: Animati
             item { Text(tr(S.widget_setup), Modifier.padding(start = 8.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMediumEmphasized); Section(tr(S.widget_which_fuel)) }
             item { Segment(0, 1) { Choice(listOf(null) + Fuel.entries, f, { it?.short ?: tr(S.standard) }, Modifier.fillMaxWidth(), tr(S.fuel)) { f = it }; Text(tr(S.widget_fuel_text, core.data.fuel.label), Modifier.padding(top = 8.dp), cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) } }
             if (places) { item { Section(tr(S.widget_which_place)); Text(tr(S.widget_which_text), Modifier.padding(start = 8.dp, bottom = 12.dp), cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
-                items(l.size, { l[it].id }) { i -> val o = l[i]; Segment(i, l.size, Modifier.semantics { selected = o.id == p }, { p = o.id }, if (o.id == p) cs.secondaryContainer else cs.surfaceContainer) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(if (o.gps) R.ic_my_location else R.ic_location_on); Spacer(Modifier.width(16.dp)); Column(Modifier.weight(1f)) { Text(o.name, style = MaterialTheme.typography.titleMedium); Text(tr(S.radius_of, o.radius), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }; if (o.id == p) Ic(R.ic_check) } } } }
+                items(l.size, { l[it].id }) { i -> val o = l[i]; val on = o.id == p // vorher lesen: Im semantics-Block stürzt Compose bei weggerollten Zeilen ab
+                    Segment(i, l.size, Modifier.semantics { selected = on }, { p = o.id }, if (on) cs.secondaryContainer else cs.surfaceContainer) { Row(verticalAlignment = Alignment.CenterVertically) { Ic(if (o.gps) R.ic_my_location else R.ic_location_on); Spacer(Modifier.width(16.dp)); Column(Modifier.weight(1f)) { Text(o.name, style = MaterialTheme.typography.titleMedium); Text(tr(S.radius_of, o.radius), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }; if (on) Ic(R.ic_check) } } } }
             if (core.data.settings.background == 0) item { Text(tr(S.widget_background), Modifier.padding(16.dp), cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
         }
         Button({ onDone(if (places) p else null, f) }, ButtonDefaults.shapes(), Modifier.fillMaxWidth().padding(16.dp, 8.dp).heightIn(min = 56.dp), !places || p != null, colors = buttonColors()) { Text(tr(S.done)) }

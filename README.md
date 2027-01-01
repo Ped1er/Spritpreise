@@ -61,13 +61,18 @@ Aus dem Passwort entsteht mit Argon2id (32 MiB, 3 Durchgänge) ein Schlüssel, d
 
 ## Technik
 
-Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance, für die Verschlüsselung [Tink](https://github.com/tink-crypto/tink-java) (Apache 2.0) und [Bouncy Castle](https://www.bouncycastle.org) (MIT). Läuft auf Handys und Tablets ab Android 8.0, auch ohne Google-Play-Dienste. Ab Android 12 richten sich die Farben nach dem Hintergrundbild.
+Kotlin, Jetpack Compose, Material 3 Expressive, MapLibre und Glance, für die Verschlüsselung [Tink](https://github.com/tink-crypto/tink-java) (Apache 2.0) und [Bouncy Castle](https://www.bouncycastle.org) (MIT). Läuft auf Handys und Tablets ab Android 13, auch ohne Google-Play-Dienste. Die Farben richten sich nach dem Hintergrundbild.
 
 Es gibt eine gemeinsame APK für alle Geräte mit ARM-Prozessor (`arm64-v8a` und `armeabi-v7a`), also praktisch alle Handys. Für den Emulator (`x86_64`) wird mit `-Pemulator` gebaut.
 
 ## Installation
 
-1. APK unter [Releases](https://github.com/Ped1er/Spritpreise/releases/latest) herunterladen.
+| Android | Version |
+|---|---|
+| 13 und neuer | [aktuelle Version](https://github.com/Ped1er/Spritpreise/releases/latest) |
+| 8.0 bis 12 | [1.11](https://github.com/Ped1er/Spritpreise/releases/tag/v1.11), die letzte für ältere Geräte, ohne weitere Updates |
+
+1. Passende APK aus der Tabelle herunterladen.
 2. APK auf dem Handy antippen und die Installation aus dieser Quelle erlauben.
 
 Updates einfach über die vorhandene App installieren, die Daten bleiben erhalten. Was sich geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).

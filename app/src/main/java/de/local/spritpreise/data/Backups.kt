@@ -103,7 +103,9 @@ class Backups(private val ctx: Context, private val core: Core) {
     private var later: (suspend (String) -> Unit)? = null
     /** Fenster öffnen oder mit null schließen; [job]: was mit dem eingegebenen Passwort geschehen soll (LOAD) */
     fun ask(w: Ask?, job: (suspend (String) -> Unit)? = null) { if (working) return; forget(); failure = null; later = job; window = w; found = if (w == Ask.SET || w == Ask.HAND) null else false
-        if (found == null) core.scope.launch { try { val k = !sealed && known(); if (window == w) found = k } catch (e: CancellationException) { throw e } catch (e: Exception) { if (window == w) failure = e.message?.takeIf { it == tr(S.auto_part) } ?: tr(S.auto_gone) } } }
+        if (found == null) core.scope.launch { try { val k = !sealed && known(); if (window == w) found = k } catch (e: CancellationException) { throw e } catch (e: Exception) { if (window == w) failure = if (e is Told) e.message else tr(S.auto_gone) } } }
+    /** Nach einem Sprachwechsel: Ohne Ergebnis der Suche im Ordner gibt es außer der Meldung nichts zu zeigen, dann neu suchen */
+    fun retell() { if (failure == null) return; if (found == null) ask(window) else failure = null }
     /** [job] liefert null, dann schließt das Fenster, oder eine Fehlermeldung */
     fun work(job: suspend (String) -> String?) { if (working || typed[0].isBlank()) return; working = true; failure = null; val p = typed[0]
         core.scope.launch { val e = try { job(p) } catch (e: CancellationException) { throw e } catch (e: Exception) { e.why() } finally { working = false }; if (e == null) ask(null) else failure = e } }
@@ -134,7 +136,7 @@ class Backups(private val ctx: Context, private val core: Core) {
     /** Eigene Stände umstellen, auch wenn die automatische Sicherung oder ihre Verschlüsselung gerade aus ist. Unverschlüsselte nur, wenn die Verschlüsselung an ist */
     private suspend fun follow() { if (!behind) return; lock.withLock { busy = true; try { withContext(Dispatchers.IO) { val all = pending; val key = secret(); if (key == null) withContext(Dispatchers.Main) { stuck(true) } else if (convert(root(), key, all)) prefs.edit().remove("nachziehen").apply { if (all) remove("umstellen") }.apply() } } catch (e: CancellationException) { throw e } catch (_: Exception) { /* beim nächsten Start wieder */ } finally { busy = false } } }
     /** Womit sich ein vorhandenes Passwort prüfen lässt: das hiesige Schloss, sonst die jüngsten im Ordner. false = einige gab der Ordner gerade nicht her, dann ist ein unpassendes Passwort nicht unbedingt falsch */
-    private fun locks(): Pair<List<Lock>, Boolean> = lockNow?.let { listOf(it) to true } ?: run { val r = root(); val all = r.list(true).filter { Keep.lock(it.name) != null }.sortedByDescending { Keep.parse(it.name)?.first }.distinctBy { Keep.lock(it.name) }.take(10); val got = all.map { f -> runCatching { r.open(f).use(Seal::head)?.lock } }; if (all.isNotEmpty() && got.all { it.isFailure }) throw Told(tr(S.auto_gone)); got.mapNotNull { it.getOrNull() } to got.none { r -> r.exceptionOrNull().let { it != null && it !is Told && it !is java.io.EOFException } } }
+    private fun locks(): Pair<List<Lock>, Boolean> = lockNow?.let { listOf(it) to true } ?: run { val r = root(); val all = r.list(true).filter { Keep.lock(it.name) != null }.sortedByDescending { Keep.parse(it.name)?.first }.groupBy { Keep.lock(it.name) }.values.take(10); val got = all.map { l -> l.take(3).map { f -> runCatching { r.open(f).use(Seal::head)?.lock } }.let { g -> g.firstOrNull { it.getOrNull() != null } ?: g.first() } } /* der jüngste kann beschädigt oder zu neu sein */; if (all.isNotEmpty() && got.all { it.isFailure }) throw got.firstNotNullOfOrNull { it.exceptionOrNull() as? Told } ?: Told(tr(S.auto_gone)); got.mapNotNull { it.getOrNull() } to got.none { r -> r.exceptionOrNull().let { it != null && it !is Told && it !is java.io.EOFException } } }
     /** Im Ordner liegen verschlüsselte Stände, hier ist aber noch kein Passwort bekannt */
     suspend fun known(): Boolean = withContext(Dispatchers.IO) { tree != null && locks().first.isNotEmpty() }
     fun encrypt(on: Boolean): Job { if (!store { putBoolean("klar", !on).putBoolean("umstellen", on).remove("fragen") }) { fail(Told(tr(S.unsaved))); return core.scope.launch {} }; plain = !on; unasked = false; if (!on) { stuck(false); note(null) }; if (since == 0L) since = System.currentTimeMillis(); return next() }
@@ -200,7 +202,7 @@ class Backups(private val ctx: Context, private val core: Core) {
     /** Liest einen Stand; [key]: Schlüssel, falls es nicht der hiesige ist */
     private fun read(root: Folder, f: Doc, key: Secret? = null): AppData = read(root.open(f).use { it.bytes(20_000_000) } ?: throw Told(tr(S.err_backup)), key)
     private fun read(b: ByteArray, key: Secret? = null): AppData { val h = Seal.head(b.inputStream()); val t = if (h == null) b.toString(Charsets.UTF_8) else { val k = listOfNotNull(key, secret()).firstOrNull { it.lock.id == h.lock.id } ?: throw LockedException(h.lock); Seal.read(b.inputStream(), k.key).use { it.text() } }
-        return t?.let(core::decode) ?: throw Told(tr(S.err_backup)) }
+        return t?.let(core::decode) ?: throw Told(t?.let(core::refusal) ?: tr(S.err_backup)) }
 
     /** Jedes Foto einmal, vor dem Stand, der es braucht */
     private fun photos(root: Folder, d: AppData, key: Secret?) { val mine = d.photos.filter(core.photos::has); if (mine.isEmpty()) return; val dir = root.sub(PHOTOS); val there = dir.list(true).associate { it.name to it.size }

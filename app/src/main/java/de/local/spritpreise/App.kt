@@ -14,7 +14,7 @@ import kotlin.random.Random
 class App : Application() {
     val core by lazy { Core(this) }
     /** Texte in der gewählten Sprache; als Compose-Zustand, damit bei einem Wechsel auch Widgets neu gezeichnet werden */
-    private var strings by mutableStateOf<android.content.res.Resources?>(null); private var tags = ""
+    private var strings by mutableStateOf<android.content.res.Resources?>(null); /** Sprache der geladenen Texte */ var tags = ""; private set
     /** Im Hintergrund gilt für die App zeitweise die Systemsprache, daher zählt die Auswahl selbst. */
     private fun language() { val l = Language.list(this); if (l.toLanguageTags() == tags) return
         tags = l.toLanguageTags(); strings = createConfigurationContext(android.content.res.Configuration().apply { setLocales(l) }).resources; channel() }
@@ -23,10 +23,7 @@ class App : Application() {
         // Durchsichtige Widgets richten ihre Schriftfarbe nach dem Hintergrundbild
         onWallpaper(this) { if (core.data.settings.widgets == Backdrop.CLEAR) core.scope.launch { runCatching { refreshWidget(this@App) } } }
     }
-    override fun onConfigurationChanged(c: android.content.res.Configuration) { super.onConfigurationChanged(c); relabel()
-        // Ab Android 12 schaltet das System die Farben der Widgets selbst um
-        val n = c.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK; if (n != night) { night = n; if (!systemColors) core.scope.launch { runCatching { refreshWidget(this@App) } } } }
-    private var night = android.content.res.Resources.getSystem().configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+    override fun onConfigurationChanged(c: android.content.res.Configuration) { super.onConfigurationChanged(c); relabel() }
     /** nach einem möglichen Sprachwechsel, auch beim Start eines Fensters */
     fun relabel() { language(); publishShortcuts(this, core.data); val p = getSharedPreferences("sprache", MODE_PRIVATE); if (p.getString("widgets", "") == tags) return // auch wenn sie bei beendeter App gewechselt hat
         p.edit().putString("widgets", tags).apply(); core.scope.launch { runCatching { refreshWidget(this@App) } } }

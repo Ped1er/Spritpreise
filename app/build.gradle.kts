@@ -11,12 +11,12 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "de.local.spritpreise"
-        minSdk = 26
+        minSdk = 33
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.11"
+        versionCode = 13
+        versionName = "1.12"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Eine APK für alle Handys: arm64 = heutige, armeabi-v7a = ältere und sehr einfache. Mit -Pemulator nur x86_64.
+        // Eine APK für alle Handys: arm64 = fast alle, armeabi-v7a = sehr einfache. Mit -Pemulator nur x86_64.
         ndk { abiFilters += if (providers.gradleProperty("emulator").isPresent) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
     }
     signingConfigs {
@@ -46,7 +46,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("androidx.glance:glance-appwidget:1.2.0")
-    implementation("androidx.glance:glance-material3:1.2.0")
     implementation("org.maplibre.gl:android-sdk-opengl:13.8.1")
     // Verschlüsselte Sicherungen: AES-256-GCM als Strom und Argon2id
     implementation("com.google.crypto.tink:tink-android:1.24.0")

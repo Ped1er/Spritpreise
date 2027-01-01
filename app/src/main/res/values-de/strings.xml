@@ -37,7 +37,7 @@
   <string name="closed_low">geschlossen</string>
   <string name="open_low">geöffnet</string>
   <string name="err_answer">Unerwartete Antwort vom Server. Bitte später noch einmal versuchen.</string>
-  <string name="err_key">Der API-Key wurde nicht akzeptiert: %1$s</string>
+  <string name="err_key">Tankerkönig hat deinen API-Key abgelehnt: %1$s</string>
   <string name="err_says">Tankerkönig meldet: %1$s</string>
   <string name="err_unknown">unbekannter Fehler</string>
   <string name="err_access">Die Datei oder der Ordner ist nicht erreichbar.</string>
@@ -385,7 +385,7 @@
   <string name="origin_privacy">Suchbegriffe gehen an photon.komoot.io (OpenStreetMap). Der gewählte Startpunkt wird an niemanden gesendet und steht in deiner Sicherung.</string>
   <string name="alarm_hourly_text">Sonst wird nur geprüft, wenn die App oder ein Widget gerade Preise lädt.</string>
   <string name="err_offline">Keine Verbindung. Prüfe das Internet und, zum Beispiel bei GrapheneOS, ob die App die Berechtigung „Netzwerk“ hat.</string>
-  <string name="widgets_how">Es gibt zwei Widgets: für deine Favoriten und für einen Ort. Zum Hinzufügen hältst du eine freie Stelle auf dem Startbildschirm gedrückt, tippst auf „Widgets“ und suchst Spritpreise. Ort und Kraftstoff wählst du beim Hinzufügen eines Widgets. Später änderst du sie, indem du das Widget gedrückt hältst und dann auf „Einstellungen“ oder das Stift-Symbol tippst. Vor Android 12 musst du es dafür meist entfernen und neu hinzufügen.</string>
+  <string name="widgets_how">Es gibt zwei Widgets: für deine Favoriten und für einen Ort. Zum Hinzufügen hältst du eine freie Stelle auf dem Startbildschirm gedrückt, tippst auf „Widgets“ und suchst Spritpreise. Ort und Kraftstoff wählst du beim Hinzufügen eines Widgets. Später änderst du sie, indem du das Widget gedrückt hältst und dann auf „Einstellungen“ oder das Stift-Symbol tippst.</string>
   <string name="backup_text">Orte samt zuletzt bestimmtem eigenen Standort, Favoriten, Alarme, Fahrzeuge mit Tankbuch, eigene Namen, Zeiten und Webseiten, Notizen, ausgeblendete Tankstellen und Einstellungen samt Startpunkt der Anfahrt – ohne API-Key</string>
   <string name="backup_q_text">Orte, Favoriten, Alarme, Fahrzeuge mit Tankbuch, eigene Namen, Zeiten und Webseiten, Notizen, ausgeblendete Tankstellen und Einstellungen werden ersetzt.</string>
   <string name="auto_off">Aus: Preise lädst du selbst über Aktualisieren. Von selbst lädt die App nur neue Orte, einen geänderten Umkreis und in den Details die Öffnungszeiten.</string>
@@ -649,4 +649,14 @@
   <string name="level_low">günstig für die Umgebung</string>
   <string name="level_mid">mittel für die Umgebung</string>
   <string name="level_high">teuer für die Umgebung</string>
+  <string name="status_unknown">Öffnungsstatus noch unbekannt</string>
+  <string name="no_amount">kein Betrag</string>
+  <string name="alarm_saved">Alarm gespeichert</string>
+  <string name="err_newer">Diese Sicherung stammt aus einer neueren Version der App. Bitte aktualisiere zuerst die App.</string>
+  <string name="quiet_same">Beginn und Ende sind gleich, so wirkt die Ruhezeit nicht.</string>
+  <string name="key_bad">Tankerkönig hat deinen API-Key abgelehnt. Bitte prüfe ihn.</string>
+  <string name="key_open">Noch nicht geprüft, das holt die App beim nächsten Laden nach.</string>
+  <string name="key_saved_open">Key gespeichert, aber noch nicht geprüft</string>
+  <string name="hour">Stunde</string>
+  <string name="minute">Minute</string>
 </resources>

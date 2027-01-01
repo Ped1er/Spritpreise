@@ -64,7 +64,7 @@ object Seal {
     fun write(s: Secret, photos: Collection<String>, o: OutputStream): OutputStream { val head = json.encodeToString(Head.serializer(), Head(s.lock, photos.sorted())).toByteArray()
         val all = ByteArrayOutputStream().also { b -> DataOutputStream(b).run { write(MAGIC); writeInt(head.size); write(head) } }.toByteArray(); o.write(all); return stream(s.key).newEncryptingStream(o, all) }
     /** Liest bis zum Ende des Kopfs, null = keine verschlüsselte Sicherung. Dazu die gelesenen Bytes, an die der Inhalt gebunden ist. */
-    private fun start(i: InputStream): Pair<Head, ByteArray>? { val d = DataInputStream(i); val m = ByteArray(MAGIC.size); try { d.readFully(m) } catch (_: EOFException) { return null }; if (!m.contentEquals(MAGIC)) return null
+    private fun start(i: InputStream): Pair<Head, ByteArray>? { val d = DataInputStream(i); val m = ByteArray(MAGIC.size); try { d.readFully(m) } catch (_: EOFException) { return null }; if (!m.contentEquals(MAGIC)) { if (m.copyOf(8).contentEquals(MAGIC.copyOf(8)) && m[8] > MAGIC[8]) throw Told(tr(S.err_newer)); return null }
         try { val n = d.readInt(); if (n !in 2..MAX_HEAD) throw Told(tr(S.err_backup)); val b = ByteArrayOutputStream().also { o -> val part = ByteArray(65_536); var left = n; while (left > 0) { val k = d.read(part, 0, minOf(left, part.size)); if (k < 0) throw EOFException(); o.write(part, 0, k); left -= k } }.toByteArray()
             val h = json.decodeFromString(Head.serializer(), String(b)); if (!h.lock.sane) throw Told(tr(S.err_backup)); return h to m + java.nio.ByteBuffer.allocate(4).putInt(n).array() + b
         } catch (e: IllegalArgumentException) { throw Told(tr(S.err_backup)) } catch (e: EOFException) { throw Told(tr(S.err_backup)) } }

@@ -36,8 +36,7 @@ class Receipt(val add: @Composable () -> Unit, val busy: Boolean)
     val gallery = rememberLauncherForActivityResult(PickVisualMedia()) { u -> if (u != null) coming = u.toString() }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) coming = u.toString() }
     fun start(f: () -> Unit) { try { f() } catch (_: android.content.ActivityNotFoundException) { onError(tr(S.photo_no_app)) } catch (_: SecurityException) { onError(tr(S.photo_no_app)) } }
-    if (show && photo != null) Viewer(core, photo) { show = false }
-    return Receipt({ val cs = MaterialTheme.colorScheme; var menu by remember { mutableStateOf(false) }
+    return Receipt({ if (show && photo != null) Viewer(core, photo) { show = false } /* erst hier: Nach dem Drehen läge er sonst hinter dem Eintragsfenster */; val cs = MaterialTheme.colorScheme; var menu by remember { mutableStateOf(false) }
         if (coming != null) Row(verticalAlignment = Alignment.CenterVertically) { LoadingIndicator(Modifier.size(40.dp)); Spacer(Modifier.width(12.dp)); Text(tr(S.photo_busy)) }
         else if (photo != null) { val there = remember(photo) { core.photos.has(photo) }; val b by produceState<Bitmap?>(null, photo) { value = core.photos.load(photo, 200) }
             Surface({ if (there) show = true }, Modifier.fillMaxWidth(), shape = segment(0, 1), color = cs.surfaceContainerHighest) { Row(Modifier.padding(8.dp, 8.dp, 4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -128,7 +128,7 @@ object Api {
         // Abbruch (z. B. neue Sucheingabe) beendet auch eine hängende Verbindung
         val h = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { runCatching { c.disconnect() } } }
         try {
-            c.connectTimeout = 12_000; c.readTimeout = 15_000; c.setRequestProperty("User-Agent", "Spritpreise/1.0 (Android)")
+            c.connectTimeout = 12_000; c.readTimeout = 15_000; c.setRequestProperty("User-Agent", "Spritpreise (Android)")
             if (post != null) { c.requestMethod = "POST"; c.doOutput = true; c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded"); c.outputStream.use { it.write(post.toByteArray()) } }
             val code = c.responseCode
             if (code == 429 || code == 503) throw ApiException(tr(S.err_busy), code = code)
@@ -161,13 +161,16 @@ object Api {
             if (rate != Rate.STEADY) r = Rate.FORCE // Ersatz für die gescheiterte Anfrage; im Hintergrund und beim strengen Limit wartet er eine Minute
         }
         // Ein falscher Key wird hier mit verständlicher Meldung abgelehnt; dann ist nicht Version 4 schuld
-        return try { parseStations(tk(r, "${BASE}list.php?$q&sort=dist&type=all"), System.currentTimeMillis()).map { it to null } } catch (e: ApiException) { if (e.badKey) broken = 0; throw e }
+        return try { judged(key) { parseStations(tk(r, "${BASE}list.php?$q&sort=dist&type=all"), System.currentTimeMillis()).map { it to null } } } catch (e: ApiException) { if (e.badKey) broken = 0; throw e }
     }
+    /** Erfährt, ob der Server einen Key annimmt; die Umkreissuche der Version 4 prüft ihn nicht und zählt deshalb nicht */
+    @Volatile var verdict: (String, Boolean) -> Unit = { _, _ -> }
+    private suspend fun <T> judged(key: String, f: suspend () -> T): T = try { f().also { verdict(key, true) } } catch (e: ApiException) { if (e.badKey) verdict(key, false); throw e }
     /** höchstens 10 Tankstellen je Aufruf */
-    suspend fun prices(key: String, ids: List<String>, rate: Rate) = parsePrices(tk(rate, "${BASE}prices.php?ids=${enc(ids.take(10).joinToString(","))}&apikey=${enc(key)}"))
+    suspend fun prices(key: String, ids: List<String>, rate: Rate) = judged(key) { parsePrices(tk(rate, "${BASE}prices.php?ids=${enc(ids.take(10).joinToString(","))}&apikey=${enc(key)}")) }
     /** Öffnungszeiten, Ausnahmen und Preise in einer Abfrage */
-    suspend fun detail(key: String, id: String, rate: Rate): Pair<Official, PriceInfo?> { val body = tk(rate, "${BASE}detail.php?id=${enc(id)}&apikey=${enc(key)}"); return parseOfficial(body, System.currentTimeMillis()) to parseDetailPrices(body) }
-    suspend fun complain(key: String, id: String, type: String) { root(tk(Rate.QUICK, "${BASE}complaint.php", "apikey=${enc(key)}&id=${enc(id)}&type=${enc(type)}")) }
+    suspend fun detail(key: String, id: String, rate: Rate): Pair<Official, PriceInfo?> = judged(key) { val body = tk(rate, "${BASE}detail.php?id=${enc(id)}&apikey=${enc(key)}"); parseOfficial(body, System.currentTimeMillis()) to parseDetailPrices(body) }
+    suspend fun complain(key: String, id: String, type: String) = judged<Unit>(key) { root(tk(Rate.QUICK, "${BASE}complaint.php", "apikey=${enc(key)}&id=${enc(id)}&type=${enc(type)}")) }
     /** Ortssuche über Photon (OpenStreetMap), auf Deutschland begrenzt */
     suspend fun search(q: String) = parsePlaces(call("https://photon.komoot.io/api/?q=${enc(q)}&lang=de&limit=12&bbox=5.8,47.2,15.1,55.1"))
 }

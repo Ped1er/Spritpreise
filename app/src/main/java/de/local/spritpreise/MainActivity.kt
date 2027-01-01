@@ -39,6 +39,8 @@ class Nav(private val kept: SavedStateHandle) : ViewModel() {
     var stats by keep("statistik", false)
     /** Der Start-Tab ist schon gewählt */
     var started by keep("gestartet", false)
+    /** Sprache der gemerkten Meldungen */
+    var tongue by keep("sprache", "")
     /** siehe [LocalOpened] */
     var opened by keep("geoeffnet", 0)
     /** Tankfüllung eintragen: Fahrzeug und, falls von dort geöffnet, die Tankstelle */
@@ -49,15 +51,14 @@ class Nav(private val kept: SavedStateHandle) : ViewModel() {
     /** Ausschnitt der Karte, übersteht Drehen und den Wechsel hell/dunkel */
     val view = MapMemory()
     /** Ladezustand der offenen Detailseiten: Drehen soll nichts verwerfen und nichts neu auslösen */
-    class Visit { var load by mutableStateOf(de.local.spritpreise.data.Load()); var job: kotlinx.coroutines.Job? = null; var asked = false }
+    class Visit { var load by mutableStateOf(de.local.spritpreise.data.Load()); var job: kotlinx.coroutines.Job? = null; var asked = false; /** zuletzt gezeigte Tankstelle, falls sie niemand mehr kennt */ var last: de.local.spritpreise.core.Station? = null }
     val visits = HashMap<String, Visit>()
 }
 
 class MainActivity : ComponentActivity() {
     private val nav: Nav by viewModels()
-    override fun attachBaseContext(c: android.content.Context) { super.attachBaseContext(c); Language.apply(this) }
     override fun onCreate(state: Bundle?) {
-        super.onCreate(state); (application as App).relabel(); Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (!nav.started) { nav.started = true; nav.tab = core.data.home }; if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
+        super.onCreate(state); (application as App).apply { relabel() }.tags.let { if (nav.tongue != it) { if (nav.tongue.isNotEmpty()) { core.dropErrors(); nav.visits.values.forEach { v -> if (v.load.error != null) v.load = de.local.spritpreise.data.Load() } }; nav.tongue = it } }; Refresh.schedule(this, core, androidx.work.ExistingPeriodicWorkPolicy.KEEP); if (!nav.started) { nav.started = true; nav.tab = core.data.home }; if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
         setContent {
             val mode = core.data.settings.theme; val sys = androidx.compose.foundation.isSystemInDarkTheme(); val dark = if (mode == ThemeMode.SYSTEM) sys else mode == ThemeMode.DARK
             LaunchedEffect(dark) { val s = SystemBarStyle.auto(0, 0) { dark }; enableEdgeToEdge(s, s) }
@@ -89,7 +90,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun ComponentActivity.Main(nav: Nav) {
     val core = core; val motion = MaterialTheme.motionScheme
-    androidx.lifecycle.compose.LifecycleStartEffect(Unit) { core.foreground(true); onStopOrDispose { core.foreground(false, isChangingConfigurations) } }
+    val window = remember { Any() }; androidx.lifecycle.compose.LifecycleStartEffect(Unit) { core.foreground(true, who = window); onStopOrDispose { core.foreground(false, isChangingConfigurations, window) } }
     LifecycleResumeEffect(core.data.selected, nav.tab, core.key, core.data.settings.auto) { if (nav.tab < 2) core.show(nav.tab == 1); onPauseOrDispose { } }
     val trouble = if (core.unsaved) S.unsaved else if (core.damaged) S.damaged else 0
     LaunchedEffect(trouble) { if (trouble != 0) { nav.snack.currentSnackbarData?.dismiss(); nav.snack.showSnackbar(tr(trouble), withDismissAction = true, duration = SnackbarDuration.Long); core.seen(trouble) } }

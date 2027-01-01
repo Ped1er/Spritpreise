@@ -1,5 +1,29 @@
 # Änderungen
 
+## 1.12 (01.01.2027)
+
+**Neue Mindestversion**
+
+- Die App braucht jetzt Android 13. Für Android 8 bis 12 bleibt 1.11 die letzte Version, sie bekommt keine Updates mehr.
+
+**Behoben**
+
+- Absturz beim Einrichten des Widgets „Ort“, wenn nicht alle Orte auf den Bildschirm passen
+- Wurde die Erlaubnis für Benachrichtigungen abgelehnt, verschwand der Hinweis dazu nach wenigen Sekunden
+- Ein ohne Internet gespeicherter API-Key wird nachträglich geprüft, ein aus 1.11 übernommener einmalig auch. Lehnt Tankerkönig ihn ab, steht das bei „Orte“, „Favoriten“ und den Tankstellen, bis er geändert ist
+- Tankstellen ohne geladene Daten stehen nicht mehr rot als „Geschlossen“ da, und „Noch keine Preise“ erscheint bei den Favoriten nur, wenn wirklich alle fehlen
+- Öffnungszeiten: „Pause einfügen“ verlängert die Zeiten nicht mehr, gleicher Beginn und gleiches Ende zeigen sofort „24 Stunden“, und Zurück schließt die Rückfrage zum Speichern
+- Quer und im geteilten Bildschirm: Die Uhr ist nicht mehr abgeschnitten, Tankfüllungen lassen sich auch mit sehr großer Schrift eintragen, der Kassenbon bleibt nach dem Drehen sichtbar, und die Detailseite schließt sich nicht mehr
+- Sehr große Schrift: Beträge im Tankbuch und Knöpfe in Hinweisen brechen nicht mehr mitten im Wort um
+- Ruhezeit mit gleichem Beginn und Ende: Die App sagt jetzt, dass sie so nicht wirkt
+- Sicherungen aus einer neueren Version der App werden als solche erkannt
+- Ein geleerter Fahrzeugname wird wiederhergestellt, und schnelles Doppeltippen legt nur ein Fahrzeug an
+- Fehlermeldungen bleiben nach einem Sprachwechsel nicht mehr in der alten Sprache stehen
+- Scheitert das Aktualisieren, ist die Meldung auch nach dem Herunterrollen zu sehen, und die Rückfrage „Abfragelimit übergehen?“ bleibt beim Drehen offen
+- Wurde die App kurz hintereinander zweimal geöffnet, etwa über ein Widget, lud „Preise aktualisieren“ nichts mehr
+- „Teilen“ nennt bei Tankstellen ohne geladene Preise kein falsches Datum mehr
+- Vorlesehilfen sagen bei Monaten ohne Ausgaben „kein Betrag“
+
 ## 1.11 (30.12.2026)
 
 **Verschlüsselte Sicherungen**

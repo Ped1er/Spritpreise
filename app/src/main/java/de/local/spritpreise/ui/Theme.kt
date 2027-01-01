@@ -23,6 +23,11 @@ import kotlinx.coroutines.delay
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
 
 /** Farbpaare für günstig / mittel / teuer, unabhängig vom Hintergrundbild, weil sie eine feste Bedeutung haben */
 class Levels(val bg: List<Color>, val fg: List<Color>)
@@ -35,7 +40,7 @@ val LocalDark = staticCompositionLocalOf { false }
     val dark = when (mode) { ThemeMode.SYSTEM -> isSystemInDarkTheme(); ThemeMode.LIGHT -> false; ThemeMode.DARK -> true }
     val ctx = LocalContext.current
     CompositionLocalProvider(LocalLevels provides if (dark) DARK else LIGHT, LocalDark provides dark) {
-        MaterialExpressiveTheme(colorScheme = if (!de.local.spritpreise.systemColors) (if (dark) BRAND_DARK else BRAND_LIGHT) else if (dark) dynamicDarkColorScheme(ctx) else gentle(dynamicLightColorScheme(ctx)), motionScheme = MotionScheme.expressive(), content = content)
+        MaterialExpressiveTheme(colorScheme = if (dark) dynamicDarkColorScheme(ctx) else gentle(dynamicLightColorScheme(ctx)), motionScheme = MotionScheme.expressive(), content = content)
     }
 }
 
@@ -73,6 +78,35 @@ fun km(d: Double) = if (d < 1) "${(d * 1000 / 50).toInt() * 50} m" else "${num(d
 
 /** Inhalt eines Dialogs, der rollt, wenn der Platz nicht reicht (quer, große Schrift): `AlertDialog` schneidet sonst still ab */
 @Composable fun Roll(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.verticalScroll(rememberScrollState()), content = content)
+
+/** Wenig Höhe, etwa quer gehaltene Smartphones */
+@Composable fun low() = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
+
+/** Uhrzeit in Minuten seit Mitternacht wählen. Das Zifferblatt gibt es nur, wo es ganz hineinpasst: hochkant unter, quer neben den Ziffern.
+ *  Sonst wird die Zeit eingetippt, denn Wischen würde auf einem abgeschnittenen Zifferblatt die Zeit verstellen statt zu rollen. */
+@OptIn(ExperimentalMaterial3Api::class) @Composable fun ClockDialog(title: String, at: Int, onClose: () -> Unit, onPick: (Int) -> Unit) { val st = rememberTimePickerState(at / 60, at % 60, true)
+    val c = androidx.compose.ui.platform.LocalConfiguration.current; val scale = LocalDensity.current.fontScale
+    val tall = c.screenHeightDp >= 620 * scale.coerceIn(1f, 1.25f) && scale < 1.5f /* sonst überlappen die Ziffern */; val wide = !tall && c.screenWidthDp >= 600 && c.screenHeightDp >= 400 && scale < 1.3f; val typed = !tall && !wide
+    // Getipptes übersteht das Drehen, auch halb fertig; neben dem Zifferblatt folgt es diesem
+    fun two(n: Int) = TextFieldValue("%02d".format(java.util.Locale.ROOT, n))
+    fun ok(v: TextFieldValue, max: Int) = v.text.toIntOrNull()?.takeIf { it in 0..max }
+    val h = rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(two(st.hour)) }; val m = rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(two(st.minute)) }
+    if (!typed) { val a = st.hour; val b = st.minute; LaunchedEffect(a, b) { h.value = two(a); m.value = two(b) } }
+    val a = ok(h.value, 23); val b = ok(m.value, 59)
+    AlertDialog(onClose, { TextButton({ onPick(st.hour * 60 + st.minute); onClose() }, enabled = !typed || a != null && b != null) { Text(tr(S.apply)) } },
+        // Quer zählt jede Zeile: Die Überschrift steht dort neben den Knöpfen
+        dismissButton = { Row(verticalAlignment = Alignment.CenterVertically) { if (wide) Text(title, Modifier.padding(end = 16.dp), MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium); TextButton(onClose) { Text(tr(S.cancel)) } } },
+        title = if (tall) ({ Text(title) }) else null, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !wide),
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (typed) { Text(title, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.titleMedium); TimeFields(h, m, a == null, b == null) { ok(h.value, 23)?.let { st.hour = it }; ok(m.value, 59)?.let { st.minute = it } } } else TimePicker(st, layoutType = if (wide) TimePickerLayoutType.Horizontal else TimePickerLayoutType.Vertical) } }) }
+
+/** Stunde und Minute eintippen. [TimeInput] von Material 3 ersetzt die alte Zahl nicht verlässlich und macht aus ungültigen Eingaben still andere Zeiten. */
+@Composable private fun TimeFields(h: MutableState<TextFieldValue>, m: MutableState<TextFieldValue>, badHour: Boolean, badMinute: Boolean, onChange: () -> Unit) {
+    @Composable fun Part(v: MutableState<TextFieldValue>, label: Int, range: String, bad: Boolean, last: Boolean, modifier: Modifier) { val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }; val focus by src.collectIsFocusedAsState()
+        LaunchedEffect(focus) { if (focus) { delay(80); v.value = v.value.copy(selection = androidx.compose.ui.text.TextRange(0, v.value.text.length)) } } // Tippen ersetzt die alte Zahl
+        OutlinedTextField(v.value, { n -> if (n.text.length <= 2 && n.text.all(Char::isDigit)) { v.value = n; onChange() } }, modifier, label = { Text(tr(label), maxLines = 1) }, singleLine = true, isError = bad, supportingText = { Text(range) }, interactionSource = src,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = if (last) ImeAction.Done else ImeAction.Next)) }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { Part(h, S.hour, "0–23", badHour, false, Modifier.weight(1f)); Part(m, S.minute, "0–59", badMinute, true, Modifier.weight(1f)) } }
 
 /** Zählt hoch, wenn eine Meldung oder ein Widget etwas öffnet */
 val LocalOpened = compositionLocalOf { 0 }

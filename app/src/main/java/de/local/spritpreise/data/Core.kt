@@ -20,6 +20,8 @@ import java.util.UUID
 import kotlin.coroutines.resume
 
 @Serializable class PlaceCache(val at: Long, val lat: Double, val lng: Double, val radius: Int, val stations: List<Station>)
+/** nur die Kennung einer Sicherung */
+@Serializable private class Format(val format: String = "")
 @Serializable private class Backup(val format: String, val data: AppData)
 
 /** Ladezustand eines Orts oder der Favoriten */
@@ -71,6 +73,17 @@ class Core(private val ctx: Context) {
     /** Der Keystore hat einen neuen Schlüssel bekommen */
     internal fun resealKey() { if (key.isNotBlank()) storeKey(key) }
     val demo get() = key == DEMO_KEY
+    /** Der Key wurde ungeprüft übernommen, etwa ohne Internet: [prove] holt die Prüfung nach */
+    var keyOpen by mutableStateOf(prefs.getBoolean("key_offen", key.isNotBlank() && !demo) /* bis 1.11 nicht vermerkt: einmal nachprüfen */); private set
+    /** Der Server hat den Key abgelehnt */
+    var keyBad by mutableStateOf(prefs.getBoolean("key_falsch", false)); private set
+    private fun judge(open: Boolean, bad: Boolean) { if (open == keyOpen && bad == keyBad && prefs.contains("key_offen")) return; keyOpen = open; keyBad = bad; prefs.edit().putBoolean("key_offen", open).putBoolean("key_falsch", bad).apply() }
+    init { Api.verdict = { k, ok -> scope.launch { if (k == key) judge(false, !ok) } } }
+    private var proof: Job? = null
+    /** Prüft einen ungeprüften Key einmal, sobald das Limit nebenbei eine Anfrage übrig lässt */
+    private fun prove() { if (!keyOpen || demo || proof?.isActive == true) return; val k = key
+        proof = scope.launch { while (visible && keyOpen && key == k) { val w = Api.gate.peek(SystemClock.elapsedRealtime(), Rate.SPARE)
+            if (w > 0 || sync?.isActive == true || urgent > 0) delay(maxOf(w, 1000)) else { try { Api.prices(k, listOf("474e5046-deaf-4f9b-9a32-9797b778f047"), Rate.SPARE) } catch (e: ApiException) { if (e.wait > 0) continue }; break } } } }
     val official = mutableStateMapOf<String, Official>().apply { read("zeiten", serializer<Map<String, Official>>())?.let(::putAll) }
     val caches = mutableStateMapOf<String, PlaceCache>().apply { data.places.forEach { p -> read("ort_${p.id}", PlaceCache.serializer())?.let { put(p.id, it) } } }
     val loads = mutableStateMapOf<String, Load>()
@@ -153,12 +166,13 @@ class Core(private val ctx: Context) {
     }
     fun settings(f: (Settings) -> Settings) = update { it.copy(settings = f(it.settings)) }
 
-    fun changeKey(k: String) {
-        val wasDemo = demo; key = k.trim(); storeKey(key, true); keyLost = false
+    /** [sure]: Der Server hat den Key schon angenommen */
+    fun changeKey(k: String, sure: Boolean = true) {
+        val wasDemo = demo; key = k.trim(); storeKey(key, true); keyLost = false; judge(!sure, false)
         stopLoading()
         if (wasDemo != demo) { // erfundene Demo-Preise nie mit echten mischen
             nearby.clear(); scans.clear(); caches.keys.toList().forEach(::dropCache); if (widgets.isNotEmpty()) scope.launch { runCatching { refreshWidget(ctx) } }
-            update { d -> d.copy(favs = d.favs.map { it.copy(e5 = null, e10 = null, diesel = null, at = 0, changes = emptyMap()) }) }
+            update { d -> d.copy(favs = d.favs.map { it.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0, changes = emptyMap()) }) }
         }
         Refresh.schedule(ctx, this)
     }
@@ -198,7 +212,7 @@ class Core(private val ctx: Context) {
     private var urgent = 0
     /** laufende Hintergrundabfragen (Widget, Preisalarm) */
     private var workers = 0
-    private var visible = false; private var favsFirst = false
+    private var front: Any? = null; private var visible = false; private var favsFirst = false
     /** Was geladen werden soll: Orts-ID oder [FAVS] und der Zeitpunkt, nach dem die Preise abgefragt sein müssen. In der Regel nur die gezeigte Ansicht. */
     private val asks = HashMap<String, Long>()
     /** davon vom Nutzer selbst ausgelöst und wann: gilt nach einem kurzen Wechsel der Ansicht weiter, solange dort alte Preise stehen */
@@ -218,10 +232,10 @@ class Core(private val ctx: Context) {
     private val shownPlace get() = data.places.firstOrNull { it.id == data.selected } ?: data.places.firstOrNull()
 
     /** App im Vordergrund? Nur dann werden Orte abgefragt. Drehen zählt nicht als erneutes Öffnen. */
-    fun foreground(on: Boolean, rotating: Boolean = false) { visible = on; if (!rotating) backups.schedule(!on)
+    fun foreground(on: Boolean, rotating: Boolean = false, /** das meldende Fenster */ who: Any = this) { if (on) front = who else if (front !== who) return /* ein schon ersetztes Fenster meldet sich verspätet ab */ else front = null; visible = on; if (!rotating) backups.schedule(!on)
         // Nach längerer Pause beginnt die App wieder mit dem eigenen Kraftstoff
         if (on) { if (left > 0 && SystemClock.elapsedRealtime() - left > HOUR / 4) picked = null; left = 0 } else if (!rotating) left = SystemClock.elapsedRealtime()
-        if (on && (data.settings.widgets != Backdrop.FULL || !de.local.spritpreise.systemColors)) scope.launch { runCatching { refreshWidget(ctx) } }; if (!on && !rotating) { checked = null; carded.clear(); forced.clear()
+        if (on && data.settings.widgets != Backdrop.FULL) scope.launch { runCatching { refreshWidget(ctx) } }; if (!on && !rotating) { checked = null; carded.clear(); forced.clear()
             // Was noch wartet, verfällt; sonst lüde es Stunden später beim nächsten Öffnen oder drängte sich im Hintergrund vor
             asks.keys.filter { it !in watch && !(it == FAVS && workers > 0) }.forEach(asks::remove); wishes.clear(); cards.clear(); if (pausedUntil > 0) wake.trySend(Unit) } }
     /** Ort, der seit dem Öffnen der App oder dem letzten Ortswechsel schon automatisch geprüft wurde */
@@ -273,6 +287,9 @@ class Core(private val ctx: Context) {
     private fun limitCard() { val v = viewed; if (v != null && quickWait(v) > 0) cards += v }
     /** Karte schließen; eine wartende Abfrage läuft weiter. Ein Fehler betrifft alles, was mit abgefragt werden sollte. */
     fun dismiss(id: String) { cards -= id; val l = loads[id] ?: return; if (l.waitUntil > 0) loads[id] = l.copy(card = false) else if (l.error != null) loads.keys.filter { loads[it]?.error == l.error }.forEach(loads::remove) }
+
+    /** Angezeigte Fehler verwerfen, z. B. weil sie in der vorigen Sprache dastehen */
+    fun dropErrors() { loads.keys.filter { loads[it]?.error != null }.forEach(loads::remove); check.err = null; fix.err = null; backups.retell() }
 
     private fun fresh(at: Long) = System.currentTimeMillis() - at in 0 until FRESH
     private fun moved(c: PlaceCache, p: Place) = c.radius != p.radius || distanceKm(c.lat, c.lng, p.lat, p.lng) > .3
@@ -345,7 +362,7 @@ class Core(private val ctx: Context) {
         new.forEach { (id, l) -> if (loads[id] != l) loads[id] = l }
     }
 
-    private suspend fun fetch(s: Step, rate: Rate) { load(s, rate); cured() }
+    private suspend fun fetch(s: Step, rate: Rate) { load(s, rate); cured(); prove() }
     /** Zeitpunkt der letzten gescheiterten Abfrage der Favoriten: Der Fehler verschwindet erst, wenn alle jünger sind */
     private var failed = 0L
     private fun cured() { if (loads[FAVS]?.error != null && data.favs.all { it.at >= failed }) loads.remove(FAVS) }
@@ -511,10 +528,12 @@ class Core(private val ctx: Context) {
     private fun bare(s: Station) = s.copy(e5 = null, e10 = null, diesel = null, isOpen = false, at = 0, changes = emptyMap())
     /** Inhalt einer Sicherung, null = unbrauchbar */
     fun decode(text: String): AppData? = runCatching { json.decodeFromString(Backup.serializer(), text) }.getOrNull()?.takeIf { it.format == FORMAT && valid(it.data) }?.data
+    /** Warum [decode] ablehnt: zu neu für diese App oder keine Sicherung */
+    fun refusal(text: String): String { val f = runCatching { json.decodeFromString(Format.serializer(), text).format }.getOrNull(); return tr(if ((f?.removePrefix("spritpreise-")?.takeIf { it != f }?.toIntOrNull() ?: 0) > 1) S.err_newer else S.err_backup) }
     suspend fun backup(): String { val d = data; return withContext(io) { encodeBackup(d) } }
     suspend fun restore(text: String) = scope.async { load(text) }.await()
     private suspend fun load(text: String) {
-        val d = withContext(Dispatchers.Default) { decode(text) } ?: throw ApiException(tr(S.err_backup))
+        val d = withContext(Dispatchers.Default) { decode(text) } ?: throw ApiException(refusal(text))
         stopLoading(); caches.keys.toList().forEach(::dropCache)
         // Preise neu abfragen statt alte (oder Demo-)Preise als aktuell zu zeigen
         // Wer hier schon einen Ordner gewählt hat, behält seine Einstellungen zur Sicherung; in einer leeren App sind es nur die Vorgaben

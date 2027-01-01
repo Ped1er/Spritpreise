@@ -37,7 +37,7 @@
   <string name="closed_low">closed</string>
   <string name="open_low">open</string>
   <string name="err_answer">Unexpected response from the server. Please try again later.</string>
-  <string name="err_key">The API key was not accepted: %1$s</string>
+  <string name="err_key">Tankerkönig rejected your API key: %1$s</string>
   <string name="err_says">Tankerkönig reports: %1$s</string>
   <string name="err_unknown">unknown error</string>
   <string name="err_access">The file or folder is not accessible.</string>
@@ -385,7 +385,7 @@
   <string name="origin_privacy">Search terms are sent to photon.komoot.io (OpenStreetMap). The chosen starting point is not sent to anyone and is included in your backup.</string>
   <string name="alarm_hourly_text">Otherwise it is only checked when the app or a widget loads prices.</string>
   <string name="err_offline">No connection. Check your internet access and, for example on GrapheneOS, whether the app has the “Network” permission.</string>
-  <string name="widgets_how">There are two widgets: one for your favourites and one for a place. To add one, touch and hold an empty spot on the home screen, tap “Widgets” and look for Spritpreise. You choose the place and fuel when adding a widget. To change them later, touch and hold the widget, then tap “Settings” or the pencil icon. Before Android 12 you usually have to remove it and add it again.</string>
+  <string name="widgets_how">There are two widgets: one for your favourites and one for a place. To add one, touch and hold an empty spot on the home screen, tap “Widgets” and look for Spritpreise. You choose the place and fuel when adding a widget. To change them later, touch and hold the widget, then tap “Settings” or the pencil icon.</string>
   <string name="backup_text">Places including your last determined location, favourites, alerts, vehicles with fuel log, your own names, hours and websites, notes, hidden stations and settings including the starting point of trips – without the API key</string>
   <string name="backup_q_text">Places, favourites, alerts, vehicles with fuel log, your own names, hours and websites, notes, hidden stations and settings will be replaced.</string>
   <string name="auto_off">Off: you load prices yourself with refresh. By itself, the app only loads new places, a changed radius and, in the details, opening hours.</string>
@@ -649,4 +649,14 @@
   <string name="level_low">cheap for the area</string>
   <string name="level_mid">average for the area</string>
   <string name="level_high">expensive for the area</string>
+  <string name="status_unknown">Opening status not known yet</string>
+  <string name="no_amount">no amount</string>
+  <string name="alarm_saved">Alert saved</string>
+  <string name="err_newer">This backup was made with a newer version of the app. Please update the app first.</string>
+  <string name="quiet_same">Start and end are the same, so quiet hours have no effect.</string>
+  <string name="key_bad">Tankerkönig rejected your API key. Please check it.</string>
+  <string name="key_open">Not checked yet; the app does this the next time it loads prices.</string>
+  <string name="key_saved_open">Key saved, but not checked yet</string>
+  <string name="hour">Hour</string>
+  <string name="minute">Minute</string>
 </resources>

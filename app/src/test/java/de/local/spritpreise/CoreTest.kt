@@ -431,4 +431,14 @@ class CoreTest {
         val fall = java.time.Instant.parse("2026-10-25T00:30:00Z").toEpochMilli(); assertNotEquals(Keep.name(fall, "f7334640"), Keep.name(fall + HOUR, "f7334640")); listOf(fall, fall + HOUR, fall + 2 * HOUR).forEach { assertEquals(it, Keep.parse(Keep.name(it, "f7334640"))!!.first) }
         // Öffnet sich auch in Zukunft: feste Datei aus dieser Fassung
         val lock = Lock(32768, 3, 1, "gBx9XTn0nVEmfYDDkuzijA==", "snu8nU8oQk+RX7iKFzeT4QKIgDkpfHsCBjK0leDjH0MjgfuV1pAcdw51GubGAPqn6IyX9VNLs4aKYYsO", "8e2e10db"); assertNotNull(Seal.open(lock, "Passwort 1.11")) }
+
+    @Test fun pauseUndUnbekannt() {
+        fun s(a: Int, b: Int) = Span(a * 60, b * 60).split()
+        assertEquals(listOf(Span(480, 720), Span(840, 1080)), s(8, 18)); assertEquals(listOf(Span(840, 1050), Span(1110, 1320)), s(14, 22)); assertNull(s(8, 10)); assertNull(s(8, 8)); assertNull(s(22, 6)); assertEquals(listOf(Span(1080, 1350), Span(1410, 240)), s(18, 4))
+        // Nie länger offen als vorher, immer mit echter Pause am selben Tag
+        for (a in 0 until 1440 step 30) for (b in 30..1440 step 30) Span(a, b).let { o -> o.split()?.let { (x, y) -> assertEquals(a, x.from); assertEquals(b, y.to); assertTrue("$o", x.from < x.to && x.to < y.from && y.end == o.end) } }
+        assertEquals(listOf(Span(0, 1440)), listOf(Span(480, 480)).whole())
+        val n = Station("a", "", lat = 0.0, lng = 0.0); val t = dt("2026-12-29T12:00"); openInfo(n, null, null, t, HOUR).let { assertFalse(it.known || it.open) }; assertTrue(openInfo(n, ALWAYS, null, t, HOUR).run { known && open }); assertTrue(openInfo(n.copy(at = HOUR), null, null, t, HOUR).run { known && !open })
+        val newer = "SPRITBAK".toByteArray() + 2 + ByteArray(20); assertEquals(tr(S.err_newer), runCatching { Seal.head(newer.inputStream()) }.exceptionOrNull()?.message)
+    }
 }
